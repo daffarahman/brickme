@@ -1,14 +1,14 @@
 import './style.css'
-import './resize.css'
-import { boardEditor } from './resize.ts'
 import { palette } from './palette.ts'
 import {
   createIcons,
+  Archive,
+  Group,
+  Ungroup,
   ChevronDown,
   FilePlus,
   Pencil,
   FolderOpen,
-  House,
   CloudCheck,
   Undo2,
   Redo2,
@@ -22,7 +22,6 @@ import {
   PanelLeftOpen,
   SquareDashedMousePointer,
   Repeat2,
-  Scaling,
   MousePointer2,
   Hand,
   RotateCw,
@@ -40,10 +39,6 @@ import {
 } from 'lucide'
 import {
   Grid,
-  SIZE,
-  boardSizes,
-  resizeBoard,
-  type BoardSize,
   categories,
   colors,
   library,
@@ -52,12 +47,24 @@ import {
   type Paint,
   type Part,
   type Brick,
+  type Assembly,
   type Project,
   type Category,
 } from './model.ts'
-import { cottage } from './cottage.ts'
 import { Studio } from './scene.ts'
-import { turnGroup, placeGroup, checkGroup } from './selection.ts'
+import {
+  bounds,
+  turnGroup,
+  placeGroup,
+  checkGroup,
+  members,
+  connected,
+  isGroup,
+  regroup,
+  copyBricks,
+  setAside,
+  placeCopy,
+} from './selection.ts'
 import { pick } from './picking.ts'
 
 const $ = <T extends HTMLElement = HTMLButtonElement>(id: string) => document.getElementById(id) as T
@@ -79,7 +86,7 @@ function load() {
   } catch {
     $('saved').hidden = true
   }
-  return cottage()
+  return { name: 'Untitled build', bricks: [] }
 }
 let project: Project = load()
 let grid: Grid
@@ -87,6 +94,7 @@ let paint: Paint = 'Red'
 let category: Category = 'Bricks'
 let selected: Brick[] = []
 let pending: Brick[] = []
+let recalled: Assembly | undefined
 let repeat = false
 let tool = 'select'
 let nextId = project.bricks.length + 1
@@ -109,9 +117,7 @@ function start() {
   }
 }
 const studio = start()
-const resizer = boardEditor(studio, (build) => commit(build))
 studio.onView = () => {
-  resizer.layout()
   $('cube').style.transform = 'rotateX(' + -studio.tilt + 'rad) rotateY(' + -studio.yaw + 'rad)'
   $('percent').textContent = Math.round(studio.zoom * 100) + '%'
 }
@@ -122,10 +128,13 @@ function renderModel(reuseGeometry = false) {
   $('count').textContent = project.bricks.length + ' brick' + (project.bricks.length === 1 ? '' : 's')
   $('undo').disabled = !undo.length
   $('redo').disabled = !redo.length
-  studio.setGround(project.ground)
+  const total = project.shelf?.length ?? 0
+  $('shelf-count').hidden = !total
+  $('shelf-count').textContent = String(total)
+  $('assemblies').hidden = true
+  $('shelf').setAttribute('aria-expanded', 'false')
   if (reuseGeometry) return
-  grid = new Grid(project.bricks, undefined, project.size, project.depth)
-  $('board-size').textContent = grid.size + ' × ' + grid.depth
+  grid = new Grid(project.bricks)
   studio.sync(project.bricks, grid)
 }
 function refreshTool() {
@@ -140,15 +149,23 @@ function refreshTool() {
       : tool === 'select'
         ? 'default'
         : 'crosshair'
-  $('placing').hidden = !inHand && tool !== 'multi' && selected.length < 2
+  const grouped = isGroup(selected)
+  $('start-hint').hidden = !!project.bricks.length || inHand
+  $('placing').hidden = !inHand && tool !== 'multi' && !selected.length
+  $('select-all').hidden = tool !== 'multi' || selected.length === project.bricks.length
+  $('group').hidden = grouped || selected.length < 2
+  $('ungroup').hidden = !grouped
+  $('set-aside').hidden = !selected.length
   $('repeat').hidden = !inHand
   pressed($('repeat'), repeat)
   $('selection-info').textContent = inHand
-    ? (pending.length === 1 ? partOf(pending[0]).label : pending.length + ' bricks') +
+    ? (recalled?.name ?? (pending.length === 1 ? partOf(pending[0]).label : pending.length + ' bricks')) +
       ' · ' +
       (repeat ? 'Repeat on' : 'Tap to place')
     : selected.length
-      ? selected.length + ' selected'
+      ? grouped
+        ? selected.length + ' grouped'
+        : selected.length + ' selected'
       : 'Tap bricks to select'
   catalog
     .querySelectorAll('button')
@@ -157,6 +174,7 @@ function refreshTool() {
 }
 function choose(key: string) {
   selected = []
+  recalled = undefined
   pending = [{ id: nextId, key, x: 0, z: 0, y: 0, color: paint, turn: 0 }]
   tool = 'select'
   document.body.classList.remove('drawer')
@@ -183,7 +201,10 @@ function showParts(preserveScroll = false) {
     if (!query) return p.category === category
     const family = p.category.toLowerCase().replace(/s$/, '')
     const label = p.label.toLowerCase().replace(' × ', 'x').replace(/\s+/g, '')
-    return [label, p.w + 'x' + p.d, p.d + 'x' + p.w, p.shape].some((term) => (family + term).includes(query))
+    return (
+      (family === 'plate' && p.d >= 8 && ('baseplate' + label).includes(query)) ||
+      [label, p.w + 'x' + p.d, p.d + 'x' + p.w, p.shape].some((term) => (family + term).includes(query))
+    )
   })
   catalog.replaceChildren()
   const missing: Part[] = [],
@@ -239,11 +260,13 @@ const selectBrickColor = palette($('brick-palette'), (color) => {
 })
 createIcons({
   icons: {
+    Archive,
+    Group,
+    Ungroup,
     ChevronDown,
     FilePlus2: FilePlus,
     Pencil,
     FolderOpen,
-    House,
     CloudCheck,
     Undo2,
     Redo2,
@@ -257,7 +280,6 @@ createIcons({
     PanelLeftOpen,
     SquareDashedMousePointer,
     Repeat2,
-    Scaling,
     MousePointer2,
     Hand,
     RotateCw,
@@ -296,20 +318,19 @@ function commit(after: Project, focus: Brick[] = [], record = true) {
     if (undo.length > 80) undo.shift()
     redo.length = 0
   }
-  // A ground recolor or rename leaves the grid, brick batches and shadow map intact.
-  const reuseGeometry =
-    project.bricks === after.bricks && project.size === after.size && project.depth === after.depth
+  const reuseGeometry = project.bricks === after.bricks
   project = after
   selected = focus
   pending = []
+  recalled = undefined
   nextId = project.bricks.reduce((n, b) => Math.max(n, b.id + 1), 1)
   renderModel(reuseGeometry)
   refreshTool()
   save()
 }
-function update(list: Brick[]) {
+function update(list: Brick[], focus = list) {
   const byId = new Map(list.map((b) => [b.id, b]))
-  commit({ ...project, bricks: project.bricks.map((b) => byId.get(b.id) ?? b) }, list)
+  commit({ ...project, bricks: project.bricks.map((b) => byId.get(b.id) ?? b) }, focus)
 }
 function recolor(list: Brick[]) {
   if (list.some((b) => b.color !== paint)) update(list.map((b) => ({ ...b, color: paint })))
@@ -330,23 +351,40 @@ function clear() {
   cancelGesture()
   tool = 'select'
   pending = []
+  recalled = undefined
   selected = []
   repeat = false
   refreshTool()
 }
 function rotateSelection(list: Brick[]) {
   const turned = turnGroup(list)
-  const remaining = new Grid(project.bricks, new Set(list.map((b) => b.id)), project.size, project.depth)
-  const error = checkGroup(turned, remaining)
+  const remaining = new Grid(project.bricks, new Set(list.map((b) => b.id)))
+  const error = checkGroup(turned, remaining, true)
   if (error) notice(error)
   else update(turned)
 }
-function duplicate(list: Brick[]) {
+function duplicate(list: Brick[], source?: Assembly) {
   selected = []
-  pending = list.map((b, i) => ({ ...b, id: nextId + i }))
+  pending = copyBricks(project.bricks, list, nextId)
+  recalled = source
   tool = 'select'
   refreshTool()
 }
+function selectAll() {
+  clear()
+  tool = 'multi'
+  selected = project.bricks
+  refreshTool()
+}
+function groupSelection(join: boolean) {
+  if (selected.length < 2 || isGroup(selected) === join) return
+  tool = 'select'
+  const list = regroup(project.bricks, selected, join)
+  update(list, join ? list : [])
+}
+$('select-all').onclick = selectAll
+$('group').onclick = () => groupSelection(true)
+$('ungroup').onclick = () => groupSelection(false)
 function activate(mode: string) {
   if (mode === 'rotate' && pending.length) {
     pending = turnGroup(pending)
@@ -397,9 +435,8 @@ $('cube')
   .querySelectorAll('button')
   .forEach((btn) => {
     btn.onclick = () => {
-      const yaw = btn.dataset.yaw
-      studio.yaw = yaw === 'top' ? 0 : (Number(yaw) * Math.PI) / 180
-      studio.tilt = yaw === 'top' ? Math.PI / 2 - 0.00001 : 0.14
+      studio.yaw = (Number(btn.dataset.yaw) * Math.PI) / 180
+      studio.tilt = studio.tilt < 0 ? -0.14 : 0.14
       studio.view()
     }
   })
@@ -430,15 +467,16 @@ type Gesture = {
 let gesture: Gesture | undefined
 let lastPos: Point | undefined
 let moving: Brick[] = []
+let grab: Point | undefined
 const point = (e: PointerEvent) => ({ x: e.clientX, z: e.clientY })
 const hitAt = (p: Point) => pick(studio.ray(p.x, p.z), grid)
-function overBoard(p: Point) {
+function overWorkspace(p: Point) {
   return document.elementFromPoint(p.x, p.z) === canvas
 }
 function preview(p: Point) {
   lastPos = p
   const template = moving.length ? moving : pending
-  if (!template.length || !overBoard(p)) {
+  if (!template.length || !overWorkspace(p)) {
     studio.mark(selected)
     return
   }
@@ -447,7 +485,7 @@ function preview(p: Point) {
     studio.mark()
     return
   }
-  const b = placeGroup(template, hit, grid)
+  const b = placeGroup(template, hit, grid, grab)
   const error = checkGroup(b, grid)
   studio.mark(b, true, !error)
   return { b, error }
@@ -455,6 +493,7 @@ function preview(p: Point) {
 function cancelGesture() {
   gesture = undefined
   lastPos = undefined
+  grab = undefined
   if (moving.length) {
     const ids = new Set(moving.map((b) => b.id))
     selected = project.bricks.filter((b) => ids.has(b.id))
@@ -473,21 +512,29 @@ function drop(p: Point, repeat: boolean) {
   }
   if (moving.length) {
     moving = []
+    grab = undefined
     update(spot.b)
   } else {
-    commit({ ...project, bricks: [...project.bricks, ...spot.b] }, spot.b)
+    commit(placeCopy(project, spot.b, recalled), spot.b)
     if (repeat) duplicate(spot.b)
   }
 }
+let lastPick: { brick: Brick; time: number } | undefined
 function act(b?: Brick, additive = false) {
+  const previous = lastPick
+  lastPick = undefined
   if (!b) {
     selected = []
     refreshTool()
     return
   }
+  const list = members(project.bricks, b)
   if (tool === 'multi' || additive) {
     tool = 'multi'
-    selected = selected.some((v) => v.id === b.id) ? selected.filter((v) => v.id !== b.id) : [...selected, b]
+    const ids = new Set(list.map((brick) => brick.id))
+    selected = selected.some((v) => v.id === b.id)
+      ? selected.filter((v) => !ids.has(v.id))
+      : [...selected, ...list]
     refreshTool()
     return
   }
@@ -499,19 +546,24 @@ function act(b?: Brick, additive = false) {
       showParts()
       return
     case 'paint':
-      recolor([b])
+      recolor(list)
       return
     case 'delete':
-      remove([b])
+      remove(list)
       return
     case 'duplicate':
-      duplicate([b])
+      duplicate(list)
       return
     case 'rotate':
-      rotateSelection([b])
+      rotateSelection(list)
       return
   }
-  selected = [b]
+  if (previous?.brick === b && performance.now() - previous.time < 360) {
+    selected = connected(project.bricks, grid, b)
+  } else {
+    lastPick = { brick: b, time: performance.now() }
+    selected = list
+  }
   refreshTool()
 }
 catalog.addEventListener('pointerdown', (e) => {
@@ -536,7 +588,6 @@ function pair() {
 }
 canvas.oncontextmenu = (e) => e.preventDefault()
 canvas.onpointerdown = (e) => {
-  if (resizer.active) return
   if (document.body.classList.contains('drawer')) {
     document.body.classList.remove('drawer')
     return
@@ -570,11 +621,11 @@ canvas.onpointerdown = (e) => {
 }
 function orbit(dx: number, dy: number) {
   studio.yaw -= dx * 0.008
-  studio.tilt = Math.max(0.065, Math.min(Math.PI / 2 - 0.00001, studio.tilt + dy * 0.008))
+  const vertical = Math.PI / 2 - 0.00001
+  studio.tilt = Math.max(-vertical, Math.min(vertical, studio.tilt + dy * 0.008))
   studio.view()
 }
 window.addEventListener('pointermove', (e) => {
-  if (resizer.active) return
   const p = point(e)
   if (fingers.has(e.pointerId)) fingers.set(e.pointerId, p)
   if (pinch && fingers.size > 1) {
@@ -597,13 +648,22 @@ window.addEventListener('pointermove', (e) => {
     if (Math.abs(p.x - g.start.x) < Math.abs(p.z - g.start.z)) return
     choose(g.key!)
   }
+  // A tap places the part. Dragging open space lets the builder look
+  // underneath without putting the part down first.
+  if (!g.moved && g.mode === 'place' && !g.brick) g.mode = 'camera'
+  if (!g.moved && g.mode === 'camera' && pending.length) studio.mark()
   g.moved = true
   if (g.mode === 'brick' && g.brick) {
     g.mode = 'move'
-    moving = selected.some((b) => b.id === g.brick!.id) ? selected : [g.brick]
+    moving = selected.some((b) => b.id === g.brick!.id) ? selected : members(project.bricks, g.brick)
+    if (moving.length > 1) {
+      const contact = hitAt(g.start)
+      const box = bounds(moving)
+      if (contact) grab = { x: contact.x - box.x, z: contact.z - box.z }
+    }
     selected = []
     const ids = new Set(moving.map((b) => b.id))
-    grid = new Grid(project.bricks, ids, project.size, project.depth)
+    grid = new Grid(project.bricks, ids)
     studio.sync(project.bricks, grid, ids)
   }
   const dx = p.x - g.prev.x,
@@ -628,10 +688,11 @@ window.addEventListener('pointerup', (e) => {
     return
   }
   if (g.mode === 'place' || g.mode === 'move' || g.mode === 'library') {
-    if (overBoard(p)) drop(p, e.shiftKey || repeat)
+    if (overWorkspace(p)) drop(p, e.shiftKey || repeat)
     else if (g.mode === 'move') cancelGesture()
     else clear()
-  } else if (!g.moved && e.button === 0 && (g.mode !== 'pan' || e.shiftKey)) act(g.brick, e.shiftKey)
+  } else if (g.mode === 'camera' && pending.length && e.pointerType !== 'touch') preview(p)
+  else if (!g.moved && e.button === 0 && (g.mode !== 'pan' || e.shiftKey)) act(g.brick, e.shiftKey)
 })
 window.addEventListener('pointercancel', (e) => {
   release(e)
@@ -646,7 +707,6 @@ canvas.addEventListener(
   'wheel',
   (e) => {
     e.preventDefault()
-    if (resizer.active) return
     studio.magnify(Math.exp(-Math.max(-180, Math.min(180, e.deltaY)) * 0.0014), {
       x: e.clientX,
       z: e.clientY,
@@ -659,6 +719,7 @@ canvas.addEventListener(
 const menus = [
   ['project', 'files'],
   ['export', 'downloads'],
+  ['shelf', 'assemblies'],
 ]
 function closeMenus() {
   for (const [button, menu] of menus) {
@@ -672,6 +733,7 @@ for (const [button, menu] of menus)
     closeMenus()
     $(button).setAttribute('aria-expanded', String(open))
     $(menu).hidden = !open
+    if (button === 'shelf' && open) showShelf()
   }
 document.addEventListener('pointerdown', (e) => {
   if (!(e.target as Element).closest('.menu-wrap')) closeMenus()
@@ -681,28 +743,62 @@ document.addEventListener('click', (e) => {
 })
 const input = $<HTMLInputElement>('title-input')
 let replacement: Project | undefined
+let shelving: Brick[] | undefined
 
-let dimension: BoardSize = SIZE
-function showSize(size: BoardSize) {
-  dimension = size
-  $('size-note').textContent = size * size + ' studs'
-  $('sizes')
-    .querySelectorAll('button')
-    .forEach((button) => pressed(button, Number(button.dataset.size) === size))
+function showShelf() {
+  const items = project.shelf ?? []
+  $('shelf-hint').textContent = items.length
+    ? 'Pick a section to place it back in your build.'
+    : 'Select bricks and choose Set aside to keep them here while you work.'
+  $('store-all').disabled = !project.bricks.length
+  const list = $('shelf-list')
+  list.replaceChildren()
+  const outputs = items.map((item) => {
+    const row = document.createElement('button')
+    const thumb = document.createElement('canvas')
+    thumb.setAttribute('aria-hidden', 'true')
+    const label = document.createElement('span')
+    label.textContent = item.name
+    const count = document.createElement('small')
+    count.textContent = item.bricks.length === 1 ? '1 brick' : item.bricks.length + ' bricks'
+    row.append(thumb, label, count)
+    row.title = 'Place ' + item.name
+    row.onclick = () => {
+      clear()
+      document.body.classList.remove('drawer')
+      duplicate(item.bricks, item)
+      canvas.focus({ preventScroll: true })
+    }
+    list.append(row)
+    return thumb
+  })
+  studio.previews(
+    items.map((item) => item.bricks),
+    outputs,
+  )
 }
-for (const size of boardSizes) {
-  const button = document.createElement('button')
-  button.type = 'button'
-  button.dataset.size = String(size)
-  button.textContent = size + ' × ' + size
-  button.onclick = () => showSize(size)
-  $('sizes').querySelector('div')!.append(button)
+function storeSelection(list: Brick[]) {
+  if (!list.length) return
+  shelving = list
+  $('guide').hidden = $('replace-note').hidden = true
+  $('edit').hidden = false
+  $('dialog-title').textContent = 'Set aside'
+  $('confirm').textContent = 'Move to shelf'
+  $('name-label').textContent = 'Section name'
+  let n = 1
+  while (project.shelf?.some((item) => item.name === 'Section ' + n)) n++
+  input.value = 'Section ' + n
+  dialog.showModal()
+  input.select()
 }
-function promptBuild(title: string, action: string, next?: Project, mode?: 'new') {
+$('set-aside').onclick = () => storeSelection(selected)
+$('store-all').onclick = () => storeSelection(project.bricks)
+
+function promptBuild(title: string, action: string, next?: Project) {
   clear()
+  shelving = undefined
+  $('name-label').textContent = 'Build name'
   replacement = next
-  $('sizes').hidden = $('size-note').hidden = !mode
-  showSize(mode === 'new' ? SIZE : grid.size)
   $('guide').hidden = true
   $('edit').hidden = false
   $('dialog-title').textContent = title
@@ -712,16 +808,8 @@ function promptBuild(title: string, action: string, next?: Project, mode?: 'new'
   dialog.showModal()
   input.select()
 }
-$('new').onclick = () =>
-  promptBuild('New build', 'Create build', { name: 'Untitled build', bricks: [] }, 'new')
-function resizeMode() {
-  closeMenus()
-  clear()
-  document.body.classList.remove('drawer')
-  resizer.start(project)
-}
-$('resize').onclick = $('board').onclick = resizeMode
-$('example').onclick = () => promptBuild('Load example', 'Load cottage', cottage())
+$('new').onclick = () => promptBuild('New build', 'Create build', { name: 'Untitled build', bricks: [] })
+$('grid').onclick = () => pressed($('grid'), studio.toggleGrid())
 $('rename').onclick = () => promptBuild('Rename build', 'Save name')
 $('open').onclick = () => $('file').click()
 const fileInput = $<HTMLInputElement>('file')
@@ -749,7 +837,17 @@ $('edit').onsubmit = (e) => {
     input.focus()
     return
   }
-  const source = !$('sizes').hidden ? resizeBoard(replacement!, dimension)! : (replacement ?? project)
+  if (shelving) {
+    const next = setAside(project, shelving, input.value.trim())
+    shelving = undefined
+    clear()
+    commit(next)
+    if (!next.bricks.length) studio.reset()
+    dialog.close()
+    notice('Moved to shelf')
+    return
+  }
+  const source = replacement ?? project
   commit({ ...source, name: input.value.trim() })
   if (replacement) studio.reset()
   dialog.close()
@@ -773,14 +871,6 @@ $('png').onclick = () => {
 
 window.addEventListener('keydown', (e) => {
   if (dialog.open) return
-  if (resizer.active) {
-    if (e.key === 'Escape') resizer.finish(false)
-    if (e.key === 'Enter' && (e.target as HTMLElement).matches?.('.handle')) {
-      e.preventDefault()
-      resizer.finish(true)
-    }
-    return
-  }
   if (e.key === 'Escape') {
     closeMenus()
     document.body.classList.remove('drawer')
@@ -791,6 +881,11 @@ window.addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement) return
   const k = e.key.toLowerCase()
   if (e.ctrlKey || e.metaKey) {
+    if (!gesture && (k === 'g' || k === 'a')) {
+      e.preventDefault()
+      if (k === 'a') selectAll()
+      else groupSelection(!e.shiftKey)
+    }
     if (['z', 'y'].includes(k)) {
       e.preventDefault()
       historyStep(k === 'z' && !e.shiftKey)
@@ -798,6 +893,7 @@ window.addEventListener('keydown', (e) => {
     return
   }
   if (k === 'r' && moving.length) {
+    if (grab) grab = { x: grab.z, z: bounds(moving).w - grab.x }
     moving = turnGroup(moving)
     if (lastPos) preview(lastPos)
     return
@@ -812,7 +908,7 @@ window.addEventListener('keydown', (e) => {
     return
   }
   if (k === '?') $('help').click()
-  if (k === 'g' && !gesture) resizeMode()
+  if (k === 'g' && !gesture) $('grid').click()
   if (k === 'f') studio.reset()
   if (k === 'backspace' || k === 'delete') {
     e.preventDefault()

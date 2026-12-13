@@ -1,6 +1,5 @@
 import { colors, type Paint } from './model.ts'
 
-// The building tool and the baseplate have independent selections.
 export function palette(container: HTMLElement, choose: (paint: Paint) => void) {
   const buttons = new Map<Paint, HTMLButtonElement>()
   for (const color of Object.keys(colors) as Paint[]) {

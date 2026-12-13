@@ -1,7 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Grid, type Brick, parts, footprint, rotate, readProject, PLATE } from '../src/model.ts'
-import { cottage } from '../src/cottage.ts'
 import { geometry, visiblePart } from '../src/geometry.ts'
 import { pick, snap } from '../src/picking.ts'
 import { Vector3, Ray } from 'three'
@@ -9,8 +8,16 @@ import { Vector3, Ray } from 'three'
 function make(key: string, x = 0, z = 0, y = 0, id = 1): Brick {
   return { id, key, x, z, y, turn: 0, color: 'Blue' }
 }
-test('the sample can be rebuilt from the bottom up without overlaps or floating parts', () => {
-  const project = cottage()
+test('large plates are regular pieces that can support a stack', () => {
+  const project = {
+    name: 'Stack',
+    bricks: [
+      make('P24x24'),
+      make('P16x16', 4, 4, 1, 2),
+      make('P8x8', 8, 8, 2, 3),
+      make('B4x2', 10, 11, 3, 4),
+    ],
+  }
   const grid = new Grid([])
   assert.deepEqual(readProject(JSON.stringify(project)), project)
   for (const b of project.bricks.sort((a, b) => a.y - b.y)) {
@@ -32,7 +39,7 @@ test('a full brick and three plates support the same bridge', () => {
   assert.equal(grid.check(make('B4x1', 0, 0, 3)), null)
   assert.equal(grid.check(make('P4x1', 0, 0, 2)), 'Space occupied')
   assert.equal(grid.check(make('P4x1', 0, 0, 4)), 'Needs a stud to connect')
-  assert.equal(grid.check(make('P4x1', 23)), 'Outside the baseplate')
+  assert.equal(grid.check(make('P4x1', 123)), null)
 })
 test('one stud supports a cantilever, smooth tiles and slopes have no connection above', () => {
   const grid = new Grid([make('B1x1'), make('T2x2', 4), make('slope', 9)])
@@ -60,7 +67,7 @@ test('rotation, pickup and import validation', () => {
     { key: 'unknown' },
     { turn: -1 },
     { color: 'absent' },
-    { x: 40 },
+    { x: 1e20 },
     { x: 2.5 },
     { y: 1e24 },
     {},

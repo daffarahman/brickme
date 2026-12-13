@@ -1,8 +1,3 @@
-export const SIZE = 24
-export const boardSizes = [SIZE, 48, 96] as const
-export const MIN_SIZE = 8
-export type BoardSize = number
-export const MAX_SIZE = boardSizes[boardSizes.length - 1]
 export const PLATE = 0.4
 export const categories = ['Bricks', 'Plates', 'Tiles', 'Slopes', 'Round', 'Modified'] as const
 export type Category = (typeof categories)[number]
@@ -31,7 +26,6 @@ export const colors = {
   Leaf: '#53b835',
 }
 export type Paint = keyof typeof colors
-export const groundColor = (paint?: Paint) => (paint ? colors[paint] : '#90cf54')
 export type Shape =
   | 'box'
   | 'round'
@@ -166,10 +160,13 @@ for (const [w, d] of [
   [10, 2],
   [10, 4],
   [16, 6],
+  [8, 8],
+  [16, 16],
+  [24, 24],
 ])
   family('Plates')('P' + w + 'x' + d, d + ' × ' + w, w, d, 1, 'box')
 family('Bricks')('B12x1', '1 × 12', 12, 1, 3, 'box')
-// Preserve older project files and the cottage without placing props in the library.
+// Keep retired parts readable in older files without listing them in the library.
 const special = family('Legacy')
 special('vent', 'Grille slope', 1, 2, 2, 'vent', false)
 special('grille', 'Grille brick', 2, 1, 3, 'grille')
@@ -186,6 +183,7 @@ export const library = parts.filter((p) => p.category !== 'Legacy')
 export const partOf = (b: Pick<Brick, 'key'>) => catalog.get(b.key)!
 export interface Brick {
   id: number
+  group?: number
   key: string
   x: number
   z: number
@@ -193,60 +191,12 @@ export interface Brick {
   turn: number
   color: Paint
 }
-export interface Project {
+export interface Assembly {
   name: string
   bricks: Brick[]
-  size?: BoardSize
-  depth?: number
-  ground?: Paint
 }
-
-export function recolorGround(project: Project, ground?: Paint): Project {
-  if (project.ground === ground) return project
-  const changed = { ...project, ground }
-  if (ground === undefined) delete changed.ground
-  return changed
-}
-
-export interface BoardRect {
-  x: number
-  z: number
-  w: number
-  d: number
-}
-export function boardRect(project: Project): BoardRect {
-  const w = project.size ?? SIZE
-  return { x: 0, z: 0, w, d: project.depth ?? w }
-}
-function validSize(n: number) {
-  return Number.isInteger(n) && n >= MIN_SIZE && n <= MAX_SIZE
-}
-export function resizeBoard(project: Project, size: BoardSize): Project | undefined {
-  const current = boardRect(project)
-  return cropBoard(project, {
-    x: Math.floor((current.w - size) / 2),
-    z: Math.floor((current.d - size) / 2),
-    w: size,
-    d: size,
-  })
-}
-export function cropBoard(project: Project, rect: BoardRect): Project | undefined {
-  const { x, z, w: width, d: depth } = rect
-  if (!validSize(width) || !validSize(depth) || !Number.isInteger(x) || !Number.isInteger(z)) return undefined
-  const current = boardRect(project)
-  if (x === 0 && z === 0 && width === current.w && depth === current.d) return project
-  const bricks = project.bricks.map((b) => ({ ...b, x: b.x - x, z: b.z - z }))
-  for (const b of bricks) {
-    const { w, d } = footprint(b)
-    if (b.x < 0 || b.z < 0 || b.x + w > width || b.z + d > depth) return undefined
-  }
-  return {
-    name: project.name,
-    bricks,
-    ...(project.ground ? { ground: project.ground } : {}),
-    ...(width === SIZE ? {} : { size: width }),
-    ...(depth === width ? {} : { depth }),
-  }
+export interface Project extends Assembly {
+  shelf?: Assembly[]
 }
 
 // In local space, # is a stud, - is smooth, and . is an open column.
@@ -277,39 +227,58 @@ export function rotate(b: Brick) {
   return { ...b, turn: (b.turn + 1) % 4, x: b.x + delta, z: b.z - delta }
 }
 
+// Signed coordinates use a fixed stride independent of the
+// visible guide. The limit keeps column keys exact and files bounded.
+const limit = 100000
+export const stride = 2 * limit + 1
 // Each column is a sparse array of plate levels. Picking and snapping use
 // these same cells, independently of the display meshes and curved edges.
 export class Grid {
   columns = new Map<number, Map<number, Brick>>()
-  size: BoardSize
-  depth: number
+  left = Infinity
+  right = -Infinity
+  front = Infinity
+  back = -Infinity
+  bottom = Infinity
   height = 0
-  constructor(bricks: Brick[], skip?: number | Set<number>, size: BoardSize = SIZE, depth = size) {
-    this.size = size
-    this.depth = depth
-    for (const b of bricks) if (skip instanceof Set ? !skip.has(b.id) : b.id !== skip) this.insert(b)
+  private skippedLevel = Infinity
+  constructor(bricks: Brick[], skip?: number | Set<number>) {
+    for (const b of bricks) {
+      if (skip instanceof Set ? skip.has(b.id) : b.id === skip)
+        this.skippedLevel = Math.min(this.skippedLevel, b.y)
+      else this.insert(b)
+    }
+  }
+  get level() {
+    // Picking up the lowest part must not move the work plane mid-drag.
+    const y = Math.min(this.bottom, this.skippedLevel)
+    return Number.isFinite(y) ? y : 0
   }
   get(x: number, z: number, y: number) {
-    if (x < 0 || z < 0 || x >= this.size || z >= this.depth || y < 0) return undefined
-    return this.columns.get(z * this.size + x)?.get(y)
+    return this.columns.get(z * stride + x)?.get(y)
   }
   insert(b: Brick) {
     const { w, d, h } = footprint(b)
+    this.left = Math.min(this.left, b.x)
+    this.right = Math.max(this.right, b.x + w)
+    this.front = Math.min(this.front, b.z)
+    this.back = Math.max(this.back, b.z + d)
+    this.bottom = Math.min(this.bottom, b.y)
+    this.height = this.columns.size ? Math.max(this.height, b.y + h) : b.y + h
     for (let z = b.z; z < b.z + d; z++)
       for (let x = b.x; x < b.x + w; x++) {
         if (cell(b, x, z) === '.') continue
-        const key = z * this.size + x
+        const key = z * stride + x
         let col = this.columns.get(key)
         if (!col) this.columns.set(key, (col = new Map()))
         for (let y = b.y; y < b.y + h; y++) col.set(y, b)
       }
-    this.height = Math.max(this.height, b.y + h)
   }
-  check(b: Brick, allowFloating = false) {
+  check(b: Brick, allowFloating = b.y === this.level) {
     const { w, d, h } = footprint(b)
-    if (b.x < 0 || b.z < 0 || b.y < 0 || b.x + w > this.size || b.z + d > this.depth)
-      return 'Outside the baseplate'
-    let attached = b.y === 0
+    if (Math.abs(b.y) > limit || b.x < -limit || b.z < -limit || b.x + w > limit || b.z + d > limit)
+      return 'Outside the workspace'
+    let attached = false
     for (let z = b.z; z < b.z + d; z++)
       for (let x = b.x; x < b.x + w; x++) {
         const top = cell(b, x, z)
@@ -323,39 +292,43 @@ export class Grid {
   }
 }
 
-export function readProject(raw: string): Project {
-  const data = JSON.parse(raw)
+function readAssembly(data: Assembly): Assembly {
+  const grid = new Grid([])
   if (typeof data?.name !== 'string' || !Array.isArray(data.bricks)) throw Error('Invalid build')
-  if (
-    (data.ground !== undefined && (typeof data.ground !== 'string' || !Object.hasOwn(colors, data.ground))) ||
-    (data.size !== undefined && !validSize(data.size)) ||
-    (data.depth !== undefined && !validSize(data.depth))
-  )
-    throw Error('Invalid baseplate')
-  const grid = new Grid([], undefined, data.size, data.depth)
   const bricks: Brick[] = []
   for (const item of data.bricks) {
-    const { x, z, y, turn, key, color } = item
+    const { x, z, y, turn, key, color, group } = item
     if (
       ![x, z, y, turn].every(Number.isSafeInteger) ||
+      (group !== undefined && (!Number.isSafeInteger(group) || group < 1)) ||
       turn < 0 ||
       turn > 3 ||
-      y > 100000 ||
       !catalog.has(key) ||
       typeof color !== 'string' ||
       !Object.hasOwn(colors, color)
     )
       throw Error('Invalid part')
-    const brick = { id: bricks.length + 1, x, z, y, turn, key, color: color as Paint }
+    const brick: Brick = { id: bricks.length + 1, x, z, y, turn, key, color }
+    if (group !== undefined) brick.group = group
     if (grid.check(brick, true)) throw Error('Invalid position')
     grid.insert(brick)
     bricks.push(brick)
   }
-  return {
-    name: data.name.trim().slice(0, 50) || 'Untitled build',
-    bricks,
-    ...(data.ground ? { ground: data.ground } : {}),
-    ...(grid.size === SIZE ? {} : { size: grid.size }),
-    ...(grid.depth === grid.size ? {} : { depth: grid.depth }),
+  return { name: data.name.trim().slice(0, 50) || 'Untitled build', bricks }
+}
+
+export function readProject(raw: string): Project {
+  const data = JSON.parse(raw)
+  // Older files also stored the board dimensions and color. Their bricks
+  // already have absolute stud coordinates, so no translation is necessary.
+  const result: Project = readAssembly(data)
+  if (data.shelf !== undefined) {
+    if (!Array.isArray(data.shelf)) throw Error('Invalid shelf')
+    result.shelf = data.shelf.map((entry: Assembly) => {
+      const assembly = readAssembly(entry)
+      if (!assembly.bricks.length) throw Error('Empty assembly')
+      return assembly
+    })
   }
+  return result
 }

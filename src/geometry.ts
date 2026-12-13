@@ -1,18 +1,8 @@
 import * as T from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js'
-import { PLATE, SIZE, footprint, partOf, catalog, cell, type Brick, type Part, type Grid } from './model.ts'
+import { PLATE, footprint, partOf, catalog, cell, type Brick, type Part, type Grid } from './model.ts'
 
-export const basePart: Part = {
-  key: 'base',
-  label: 'Baseplate',
-  category: 'Plates',
-  shape: 'box',
-  w: SIZE,
-  d: SIZE,
-  h: 1,
-  studs: true,
-}
 const cache = new Map<string, T.BufferGeometry>()
 
 // Revolve a small beveled profile. Adjacent ring vertices share indices,
@@ -54,21 +44,6 @@ function studGeometry(detail: number) {
   return geo
 }
 const stud = studGeometry(16)
-const baseStud = studGeometry(12)
-export const PATCH_SIZE = 8
-export function useDistantStuds(pxPerStud: number, coarse: boolean) {
-  return pxPerStud < (coarse ? 13 : 10)
-}
-export function boardPart(size: number): Part {
-  return { ...basePart, key: 'board' + size, studs: false, w: size, d: size }
-}
-export function studPatch() {
-  const tiles = []
-  for (let x = 0; x < PATCH_SIZE; x++)
-    for (let z = 0; z < PATCH_SIZE; z++) tiles.push(baseStud.clone().translate(x + 0.5, -0.01, z + 0.5))
-  return mergeGeometries(tiles, false)
-}
-
 // A solid brick can only disappear when every surface is behind another solid
 // cell. Curves, openings, and inset shapes must never count as opaque neighbors.
 export function enclosed(b: Brick, grid: Grid) {
@@ -77,14 +52,15 @@ export function enclosed(b: Brick, grid: Grid) {
   const right = b.x + w,
     back = b.z + d,
     top = b.y + h
-  if (top >= grid.height || !b.x || !b.z || right >= grid.size || back >= grid.depth) return false
+  if (top >= grid.height || b.x <= grid.left || b.z <= grid.front || right >= grid.right || back >= grid.back)
+    return false
   function solid(x: number, z: number, y: number) {
     const other = grid.get(x, z, y)
     return other && partOf(other).shape === 'box'
   }
   for (let x = b.x; x < right; x++)
     for (let z = b.z; z < back; z++) {
-      if (!solid(x, z, top) || (b.y > 0 && !solid(x, z, b.y - 1))) return false
+      if (!solid(x, z, top) || !solid(x, z, b.y - 1)) return false
     }
   for (let y = b.y; y < top; y++) {
     for (let x = b.x; x < right; x++) if (!solid(x, b.z - 1, y) || !solid(x, back, y)) return false
@@ -145,8 +121,7 @@ export function geometry(p: Part): T.BufferGeometry {
   function cylinder(r: number, ht: number, x: number, y: number, z: number, color?: string) {
     add(new T.CylinderGeometry(r, r, ht, 24), x, y, z, color)
   }
-  if (shape === 'box')
-    box(w - 0.025, h - 0.018, d - 0.025, 0, h / 2, 0, undefined, p.key === 'base' ? 0.075 : 0.043)
+  if (shape === 'box') box(w - 0.025, h - 0.018, d - 0.025, 0, h / 2, 0, undefined, 0.043)
   if (shape === 'round') cylinder(w * 0.492, h - 0.02, 0, h / 2, 0)
   function extrusion(path: T.Shape, depth: number) {
     const g = new T.ExtrudeGeometry(path, {
@@ -276,9 +251,7 @@ export function geometry(p: Part): T.BufferGeometry {
     for (let x = 0; x < w; x++)
       for (let z = 0; z < d; z++) {
         if (p.layout && p.layout[z][x] !== '#') continue
-        pieces.push(
-          (p.key === 'base' ? baseStud : stud).clone().translate(x + 0.5 - w / 2, h - 0.01, z + 0.5 - d / 2),
-        )
+        pieces.push(stud.clone().translate(x + 0.5 - w / 2, h - 0.01, z + 0.5 - d / 2))
       }
   }
   const result = mergeGeometries(pieces, false)

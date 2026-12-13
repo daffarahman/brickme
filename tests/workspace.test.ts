@@ -1,24 +1,21 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Vector3, Ray } from 'three'
+import { Grid, type Brick, library, catalog, readProject, rotate, type Project } from '../src/model.ts'
+import { pick, snap } from '../src/picking.ts'
 import {
-  Grid,
-  type Brick,
-  library,
-  catalog,
-  resizeBoard,
-  boardRect,
-  cropBoard,
-  recolorGround,
-  readProject,
-  rotate,
-  type Project,
-} from '../src/model.ts'
-import { pick } from '../src/picking.ts'
-import { cottage } from '../src/cottage.ts'
-import { bounds, turnGroup, placeGroup, checkGroup } from '../src/selection.ts'
-import { dragEdge, squarePreset } from '../src/board.ts'
-import { enclosed, visiblePart, useDistantStuds } from '../src/geometry.ts'
+  turnGroup,
+  placeGroup,
+  checkGroup,
+  members,
+  connected,
+  copyBricks,
+  regroup,
+  setAside,
+  placeCopy,
+} from '../src/selection.ts'
+import { guideFrame } from '../src/workplane.ts'
+import { enclosed, visiblePart } from '../src/geometry.ts'
 
 const brick = (key: string, x = 0, z = 0, y = 0, id = 1): Brick => ({
   id,
@@ -33,72 +30,118 @@ test('general purpose catalog keeps old projects readable without listing props'
   assert.equal(library.length, new Set(library.map((p) => p.key)).size)
   for (const p of library) assert.equal(catalog.get(p.key), p)
   assert.ok(library.every((p) => !['window', 'ladder', 'door', 'fence', 'flower'].includes(p.shape)))
-  for (const key of ['vent', 'grille', 'channel', 'channel5']) {
+  for (const key of ['vent', 'grille', 'channel', 'channel5', 'window', 'door', 'flower', 'fence']) {
     assert.ok(!library.some((p) => p.key === key))
     const old = { name: 'Older build', bricks: [brick(key)] }
     assert.deepEqual(readProject(JSON.stringify(old)), old)
   }
   assert.ok(library.some((p) => p.key === 'grate'))
   assert.ok(library.some((p) => p.shape === 'curve') && library.some((p) => p.shape === 'ring'))
-  assert.deepEqual(readProject(JSON.stringify(cottage())), cottage())
 })
-test('resize centers builds, persists dimensions, and refuses to cut off an edge piece', () => {
-  const before = cottage()
-  const large = resizeBoard(before, 96)!
-  assert.equal(large.bricks[0].x, before.bricks[0].x + 36)
-  assert.deepEqual(readProject(JSON.stringify(large)), large)
-  assert.deepEqual(resizeBoard(resizeBoard(large, 48)!, 24), before)
-  const edge: Project = { ...large, bricks: [brick('B4x1', 92, 95)] }
-  assert.equal(resizeBoard(edge, 48), undefined)
-  assert.throws(() => readProject(JSON.stringify({ ...edge, size: 2048 })))
-  assert.throws(() => readProject(JSON.stringify({ ...edge, size: 48 })))
-  const grid = new Grid(edge.bricks, undefined, edge.size)
-  assert.equal(grid.columns.size, 4)
-  const contact = pick(new Ray(new Vector3(95.5, 30, 95.5), new Vector3(0, -1, 0)), grid)
-  assert.equal(contact!.brick, edge.bricks[0])
+test('the guide expands during preview and follows the remaining model on all three axes', () => {
+  const empty = new Grid([])
+  const origin = guideFrame(empty)
+  const first = brick('P2x2', -1, -1)
+  const side = brick('B4x1', 132, -75, -4, 2)
+  const small = new Grid([first])
+  const preview = guideFrame(small, [side])
+  assert.ok(preview.w > origin.w && preview.d > origin.d)
+  assert.equal(preview.y, 0)
+  assert.equal(small.get(132, -75, -4), undefined)
+  const placed = new Grid([first, side])
+  assert.deepEqual(guideFrame(placed), { x: -4, z: -78, w: 143, d: 82, y: -4 })
+  assert.equal(placed.get(132, -75, -4), side)
+  assert.equal(new Grid([first, side], 2).level, -4)
+  assert.deepEqual(guideFrame(new Grid([first])), guideFrame(small))
+  assert.deepEqual(guideFrame(empty), origin)
 })
-test('edges snap to studs and clamp to the model without shifting the opposite side', () => {
-  const start = { x: 0, z: 0, w: 24, d: 24 }
-  const occupied = bounds([brick('B2x1', 4, 6), brick('B4x1', 16, 18)])
-  assert.deepEqual(dragEdge(start, 'w', -3.6, 5, occupied), { x: -4, z: 0, w: 28, d: 24 })
-  assert.deepEqual(dragEdge(start, 'nw', 18, 19, occupied), { x: 4, z: 6, w: 20, d: 18 })
-  assert.deepEqual(dragEdge(start, 'se', -40, -32, occupied), { x: 0, z: 0, w: 20, d: 19 })
-  assert.deepEqual(dragEdge(start, 'sw', -300, 300), { x: -72, z: 0, w: 96, d: 96 })
-  const expanded = dragEdge(start, 'nw', -30, -30)
-  assert.deepEqual(dragEdge(expanded, 'se', -100, -100), { x: -30, z: -30, w: 8, d: 8 })
-  assert.equal(squarePreset(start, 12, occupied), undefined)
-  assert.deepEqual(squarePreset(start, 16, occupied), { x: 4, z: 4, w: 16, d: 16 })
+test('the entire work plane accepts placement and signed coordinates survive reopening', () => {
+  const grid = new Grid([])
+  const brickHit = pick(new Ray(new Vector3(-200.5, 40, 312.5), new Vector3(0, -1, 0)), grid)!
+  const first = snap(brick('B1x1'), brickHit, grid)
+  assert.deepEqual(first, brick('B1x1', -201, 312))
+  grid.insert(first)
+  const below = pick(new Ray(new Vector3(-200.5, -50, 312.5), new Vector3(0, 1, 0)), grid)!
+  assert.equal(below.brick, first)
+  const under = snap(brick('P1x1', 0, 0, 0, 2), below, grid)
+  assert.deepEqual(under, brick('P1x1', -201, 312, -1, 2))
+  assert.equal(grid.check(under), null)
+  assert.equal(grid.check({ ...under, key: 'T1x1' }), 'Needs a stud to connect')
+  grid.insert(under)
+  assert.equal(pick(new Ray(new Vector3(-200.5, -50, 312.5), new Vector3(0, 1, 0)), grid)?.brick, under)
+  assert.equal(pick(new Ray(new Vector3(-200.5, 50, 312.5), new Vector3(0, -1, 0)), grid)?.brick, first)
+  assert.equal(grid.get(-201, 312, 0), first)
+  const build = { name: 'Engine', bricks: [first, under] }
+  assert.deepEqual(readProject(JSON.stringify(build)), build)
+  assert.throws(() => readProject(JSON.stringify({ ...build, bricks: [first, under, under] })))
 })
-test('rectangular resizing keeps the far corner playable, including after saving', () => {
-  const before = { name: 'Rectangle', bricks: [brick('B2x1', 22, 23)] }
-  const rect = dragEdge(boardRect(before), 'nw', 5, -11)
-  const project = cropBoard(before, rect)!
-  assert.equal(project.size, 19)
-  assert.equal(project.depth, 35)
-  assert.deepEqual(readProject(JSON.stringify(project)), project)
-  assert.deepEqual(project.bricks[0], brick('B2x1', 17, 34))
-  const grid = new Grid(project.bricks, undefined, project.size, project.depth)
-  const hit = pick(new Ray(new Vector3(18.5, 30, 34.5), new Vector3(0, -1, 0)), grid)
-  assert.equal(hit!.brick, project.bricks[0])
-  assert.equal(grid.check(brick('B2x1', 17, 34, 3)), null)
-  assert.equal(grid.check(brick('B1x1', 19, 34)), 'Outside the baseplate')
-  assert.equal(grid.check(brick('B1x1', 18, 35)), 'Outside the baseplate')
-  assert.equal(cropBoard(before, { ...rect, d: 34 }), undefined)
-  assert.deepEqual(before.bricks[0], brick('B2x1', 22, 23))
-  for (const depth of [7, 12.5, 97])
-    assert.throws(() => readProject(JSON.stringify({ ...before, bricks: [], depth })))
+test('old board metadata is ignored while the brick layout and colors stay intact', () => {
+  const before = { name: 'Track', bricks: [brick('P16x6', 72, 12)] }
+  const legacy = { ...before, size: 96, depth: 24, ground: 'Navy' }
+  assert.deepEqual(readProject(JSON.stringify(legacy)), before)
 })
-test('ground paint is independent of brick colors and persists across resizing and project files', () => {
-  const before = cottage()
-  const painted = recolorGround(before, 'Sky')
-  assert.equal(painted.bricks, before.bricks)
-  assert.equal(recolorGround(painted, 'Sky'), painted)
-  const large = resizeBoard(painted, 96)!
-  assert.equal(readProject(JSON.stringify(large)).ground, 'Sky')
-  assert.deepEqual(recolorGround(painted), before)
-  assert.equal(readProject(JSON.stringify(before)).ground, undefined)
-  for (const ground of ['unknown', 'constructor', null, []])
-    assert.throws(() => readProject(JSON.stringify({ ...before, ground })))
+test('connected selection crosses studs and whole groups but stops at smooth faces and side walls', () => {
+  const pieces = [
+    brick('P2x1'),
+    brick('B1x1', 0, 0, 1, 2),
+    brick('T1x1', 0, 0, 4, 3),
+    brick('B1x1', 0, 0, 5, 4),
+    brick('B1x1', 1, 0, 1, 5),
+    brick('B1x1', 2, 0, 1, 6),
+    brick('P2x1', 5, 0, 4, 7),
+  ]
+  pieces[4].group = pieces[6].group = 3
+  const selected = connected(pieces, new Grid(pieces), pieces[2])
+  assert.deepEqual(selected.map((b) => b.id).sort(), [1, 2, 3, 5, 7])
+})
+test('group copies, shelf moves and regrouping keep independent identities', () => {
+  const pair = [brick('B2x2'), brick('P2x2', 0, 0, 3, 2)]
+  const group = regroup(pair, pair, true)
+  const copy = copyBricks(group, group, 3).map((b) => ({ ...b, x: 12 }))
+  const all = [...group, ...copy]
+  assert.deepEqual(members(all, copy[1]), copy)
+  const project: Project = { name: 'Train', bricks: all }
+  const stored = setAside(project, group, 'Engine')
+  assert.deepEqual(stored.bricks, copy)
+  const reopened = readProject(JSON.stringify(stored))
+  const source = reopened.shelf![0]
+  const back = copyBricks(reopened.bricks, source.bricks, 3)
+  const result = placeCopy(reopened, back, source)
+  assert.equal(result.shelf, undefined)
+  assert.deepEqual(members(result.bricks, back[1]), back)
+  assert.equal(new Set(result.bricks.map((b) => b.id)).size, 4)
+  assert.equal(project.bricks.length, 4)
+  const joined = regroup(result.bricks, result.bricks, true)
+  assert.equal(members(joined, joined[2]).length, 4)
+  assert.ok(regroup(joined, joined, false).every((b) => !b.group))
+  for (const shelf of [
+    1,
+    [{}],
+    [{ name: 'x', bricks: [] }],
+    [{ name: 'x', bricks: [{ ...pair[0], group: -1 }] }],
+  ]) {
+    assert.throws(() => readProject(JSON.stringify({ ...project, shelf })))
+  }
+})
+test('a whole group can connect from below or overhang on either side of a stud', () => {
+  const target = brick('B1x1', 0, 0, 0, 5)
+  const grid = new Grid([target])
+  const hit = { x: 0.5, z: 0.5, y: 0, side: 'y' as const, brick: target }
+  const group = [brick('B2x1'), brick('P1x1', 1, 0, 3, 2)]
+  const below = placeGroup(group, { ...hit, under: true }, grid)
+  assert.equal(checkGroup(below, grid), null)
+  assert.deepEqual(
+    below.map((b) => b.y),
+    [-3, 0],
+  )
+  const above = placeGroup(group, hit, grid)
+  assert.deepEqual(
+    above.map((b) => b.y),
+    [3, 6],
+  )
+  assert.equal(checkGroup(above, grid), null)
+  grid.insert(brick('B1x1', 1, 0, 0, 6))
+  assert.equal(checkGroup(below, grid), 'Space occupied')
 })
 test('open frames, rings and quarter turns of corner pieces keep holes open', () => {
   let corner = brick('elbow', 6, 6)
@@ -161,10 +204,10 @@ test('a fully enclosed brick is drawn again when a side or the roof comes off', 
     brick('B1x1', 3, 4, 0, 4),
     brick('B1x1', 5, 4, 0, 5),
     brick('P1x1', 4, 4, 3, 6),
+    brick('P1x1', 4, 4, -1, 7),
   ]
   assert.equal(enclosed(blocks[0], new Grid(blocks)), true)
   assert.equal(enclosed(blocks[0], new Grid(blocks, 3)), false)
   assert.equal(enclosed(blocks[0], new Grid(blocks, 6)), false)
-  assert.equal(useDistantStuds(4, true), true)
-  assert.equal(useDistantStuds(18, true), false)
+  assert.equal(enclosed(blocks[0], new Grid(blocks, 7)), false)
 })

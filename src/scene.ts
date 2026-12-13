@@ -1,33 +1,12 @@
-import type { BoardRect } from './model.ts'
-import { resizeViewport } from './board.ts'
 import * as T from 'three'
-import {
-  boardPart,
-  enclosed,
-  geometry,
-  visiblePart,
-  PATCH_SIZE,
-  studPatch,
-  useDistantStuds,
-} from './geometry.ts'
-import {
-  Grid,
-  PLATE,
-  SIZE,
-  MAX_SIZE,
-  colors,
-  groundColor,
-  footprint,
-  partOf,
-  type Brick,
-  type Part,
-  type Paint,
-} from './model.ts'
+import { enclosed, geometry, visiblePart } from './geometry.ts'
+import { guideFrame } from './workplane.ts'
+import { Grid, PLATE, stride, colors, footprint, partOf, type Brick, type Part, type Paint } from './model.ts'
 
 const rad = Math.PI / 180
 const defaultYaw = 32 * rad,
   defaultTilt = 29 * rad
-const mid = SIZE / 2
+const texWidth = 98
 const texHeight = 128
 
 function lights(scene: T.Scene, shadows = false) {
@@ -38,8 +17,6 @@ function lights(scene: T.Scene, shadows = false) {
   fill.position.set(6, 8, -12)
   scene.add(sun, fill)
   if (shadows) {
-    sun.position.add(new T.Vector3(mid, 0, mid))
-    sun.target.position.set(mid, 0, mid)
     scene.add(sun.target)
     sun.castShadow = true
     const shadow = sun.shadow
@@ -57,7 +34,7 @@ function lights(scene: T.Scene, shadows = false) {
 
 // Bake contact shading into a small occupancy texture when a build changes.
 // This works without a full-screen postprocessing pass or a second camera.
-function plastic(occupancy?: T.Data3DTexture, distant?: { value: boolean }) {
+function plastic(occupancy?: T.Data3DTexture, origin?: T.Vector3) {
   const material = new T.MeshPhongMaterial({ vertexColors: true, specular: 0x323232, shininess: 45 })
   material.customProgramCacheKey = () => (occupancy ? 'brick' : 'preview')
   material.onBeforeCompile = (shader) => {
@@ -70,7 +47,7 @@ function plastic(occupancy?: T.Data3DTexture, distant?: { value: boolean }) {
     )
     if (!occupancy) return
     shader.uniforms.cells = { value: occupancy }
-    shader.uniforms.distant = distant!
+    shader.uniforms.cellOrigin = { value: origin }
     shader.vertexShader =
       'varying vec3 brickWorld;\n' +
       shader.vertexShader.replace(
@@ -81,29 +58,17 @@ function plastic(occupancy?: T.Data3DTexture, distant?: { value: boolean }) {
     `,
       )
     shader.fragmentShader =
-      'varying vec3 brickWorld;\nuniform highp sampler3D cells;\nuniform bool distant;\n' +
+      'varying vec3 brickWorld;\nuniform highp sampler3D cells;\nuniform vec3 cellOrigin;\n' +
       shader.fragmentShader.replace(
         '#include <opaque_fragment>',
         `
       vec3 nWorld = inverseTransformDirection(normal,viewMatrix);
-      vec3 cell = brickWorld.xzy * vec3(1.,1.,2.5) + vec3(1.,1.,1.);
+      vec3 cell = brickWorld.xzy * vec3(1.,1.,2.5) - cellOrigin + vec3(1.,1.,1.);
       vec3 scale = vec3(textureSize(cells,0));
-      if(!distant && (brickWorld.x>scale.x-2. || brickWorld.z>scale.y-2.))discard;
       float contact = texture(cells,(cell+nWorld.xzy*.56)/scale).r;
       float occlusion = textureLod(cells,(cell+nWorld.xzy*1.25)/scale,1.35).r;
       float edge = 1.-abs(normal.z);
       outgoingLight = (outgoingLight + vec3(.043)*pow(edge,3.)) * (1.-contact*.57) * (1.-occlusion*.33);
-      // At overview scale studs are just a few pixels across. Antialias
-      // the pattern directly on the board instead of drawing thousands of cylinders.
-      if(distant && brickWorld.y<0. && nWorld.y>.98){
-        vec2 p=fract(brickWorld.xz)-.5;
-        float radius=length(p);
-        float aa=clamp(length(fwidth(brickWorld.xz))*.39,.018,.25);
-        float rim=smoothstep(.16-aa,.27+aa,radius)-smoothstep(.3-aa,.37+aa,radius);
-        float shade=dot(p,vec2(-1.9,1.45))-.29;
-        float fade=1.-smoothstep(.17,.34,aa);
-        outgoingLight*=1.+fade*(rim*shade+.065*(1.-smoothstep(.17,.31,radius)));
-      }
       #include <opaque_fragment>
     `,
       )
@@ -111,26 +76,48 @@ function plastic(occupancy?: T.Data3DTexture, distant?: { value: boolean }) {
   return material
 }
 
-function groundShadow() {
-  const m = new T.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    uniforms: { halfSize: { value: new T.Vector2(mid, mid) } },
-    vertexShader: `varying vec2 v; void main(){
-      v=position.xy;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.);
-    }`,
-    fragmentShader: `varying vec2 v; uniform vec2 halfSize; void main(){
-      vec2 edge=abs(v)-vec2(halfSize);
-      float dist=length(max(edge,0.));
-      float alpha=.19*exp(-1.05*dist*dist)+.13*exp(-.18*dist*dist);
-      gl_FragColor=vec4(.12,.19,.24,alpha);
-    }`,
-  })
-  const g = new T.Mesh(new T.PlaneGeometry(MAX_SIZE + 14, MAX_SIZE + 14), m)
-  g.rotation.x = -Math.PI / 2
-  g.position.set(mid + 0.25, -0.43, mid + 0.13)
-  return g
+// One flat quad, regardless of the number of studs. The marks line up with
+// the same integer cells used for picking. Draw behind the bricks on both sides.
+function workplane() {
+  const guide = new T.Mesh(
+    new T.PlaneGeometry(1, 1),
+    new T.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: T.DoubleSide,
+      forceSinglePass: true,
+      vertexShader: `varying vec2 studs, edge;
+      void main(){
+        vec4 world = modelMatrix * vec4(position,1.);
+        studs = world.xz;
+        edge = position.xy;
+        gl_Position = projectionMatrix * viewMatrix * world;
+        gl_Position.z = gl_Position.w * .9999;
+      }`,
+      fragmentShader: `varying vec2 studs, edge;
+      void main(){
+        vec2 pixel = max(fwidth(studs), vec2(.0001));
+        vec2 cell = fract(studs) - .5;
+        vec2 lines = (.5 - abs(cell)) / pixel;
+        float outline = 1. - smoothstep(.08, 1., min(lines.x, lines.y));
+        float radius = length(cell);
+        float aa = max(.005, fwidth(radius) * .55);
+        float dotMark = 1. - smoothstep(.155-aa, .155+aa, radius);
+        float detail = 1.-smoothstep(.14,.4,max(pixel.x,pixel.y));
+        vec2 outside = (.5 - abs(edge)) / max(fwidth(edge),vec2(.000001));
+        float border = 1.-smoothstep(.45,1.5,min(outside.x,outside.y));
+        float ink = max(.48 * border, detail * (.28 * outline + .46 * dotMark));
+        gl_FragColor = vec4(mix(vec3(1.),vec3(.41,.52,.65),ink),.86);
+      }`,
+    }),
+  )
+  guide.rotation.x = -Math.PI / 2
+  guide.renderOrder = -2
+  const shade = new T.Mesh(guide.geometry, new T.ShadowMaterial({ opacity: 0.12, depthWrite: false }))
+  shade.receiveShadow = true
+  shade.renderOrder = -1
+  guide.add(shade)
+  return guide
 }
 
 function matrix(b: Brick, target = new T.Matrix4()) {
@@ -141,7 +128,7 @@ export class Studio {
   renderer: T.WebGLRenderer
   scene = new T.Scene()
   camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 1000)
-  target = new T.Vector3(mid, 5.15, mid)
+  target = new T.Vector3()
   yaw = defaultYaw
   tilt = defaultTilt
   zoom = 1
@@ -150,23 +137,16 @@ export class Studio {
   height = 1
   private frame = 0
   private marked = ''
-  private modelHeight = 0
-  private size: number = SIZE
-  private boardW = SIZE
-  private boardD = SIZE
-  private groundPaint: Paint | null | undefined = null
-  private editFrame?: BoardRect
-  private editRect?: BoardRect
-  private data = new Uint8Array((SIZE + 2) ** 2 * texHeight)
-  private volume = new T.Data3DTexture(this.data, SIZE + 2, SIZE + 2, texHeight)
+  private center = new T.Vector3()
+  private fitSize = 20
+  private guide = workplane()
+  private grid = new Grid([])
+  private data = new Uint8Array(texWidth ** 2 * texHeight)
+  private volume = new T.Data3DTexture(this.data, texWidth, texWidth, texHeight)
   private batches = new Map<string, T.InstancedMesh>()
-  private distant = { value: false }
-  private material = plastic(this.volume, this.distant)
-  private ground = groundShadow()
-  private board = new T.InstancedMesh(geometry(boardPart(SIZE)), this.material, 1)
-  private patches = new T.InstancedMesh(studPatch(), this.material, (MAX_SIZE / PATCH_SIZE) ** 2)
+  private origin = new T.Vector3()
+  private material = plastic(this.volume, this.origin)
   private sun: T.DirectionalLight
-  private frustum = new T.Frustum()
   private coarse = matchMedia('(pointer: coarse)').matches
   private ghosts = new Map<string, T.InstancedMesh>()
   private ghostMaterial = new T.MeshPhongMaterial({
@@ -203,14 +183,9 @@ export class Studio {
       generateMipmaps: true,
     })
     this.sun = lights(this.scene, true)
-    this.board.receiveShadow = true
-    this.patches.receiveShadow = true
-    this.patches.frustumCulled = false
-    this.setGround()
-    this.setSize(SIZE)
     this.outline.renderOrder = 3
     this.outline.visible = false
-    this.scene.add(this.board, this.patches, this.ground, this.outline)
+    this.scene.add(this.guide, this.outline)
     this.resize()
     new ResizeObserver(() => this.resize()).observe(canvas)
     canvas.addEventListener('webglcontextrestored', () => {
@@ -218,50 +193,20 @@ export class Studio {
       this.invalidate()
     })
   }
-  setGround(paint?: Paint) {
-    if (this.groundPaint === paint) return
-    this.groundPaint = paint
-    const color = new T.Color(groundColor(paint))
-    this.board.setColorAt(0, color)
-    this.board.instanceColor!.needsUpdate = true
-    for (let i = 0; i < this.patches.instanceMatrix.count; i++) this.patches.setColorAt(i, color)
-    this.patches.instanceColor!.needsUpdate = true
+  toggleGrid() {
+    this.guide.visible = !this.guide.visible
     this.invalidate()
+    return this.guide.visible
   }
-  private placeBoard({ x, z, w, d }: BoardRect) {
-    const cx = x + w / 2,
-      cz = z + d / 2
-    const matrix = new T.Matrix4().makeScale(w / SIZE, 1, d / SIZE).setPosition(cx, -PLATE, cz)
-    this.board.setMatrixAt(0, matrix)
-    this.board.instanceMatrix.needsUpdate = true
-    this.board.computeBoundingSphere()
-    this.ground.position.set(cx + 0.25, -0.43, cz + 0.13)
-    this.ground.material.uniforms.halfSize.value.set(w / 2, d / 2)
+  private layoutGrid(preview?: Brick[]) {
+    const { x, y, z, w, d } = guideFrame(this.grid, preview)
+    this.guide.scale.set(w, d, 1)
+    this.guide.position.set(x + w / 2, y * PLATE - 0.014, z + d / 2)
   }
-  previewBoard(rect?: BoardRect, fit = false) {
-    this.editRect = rect
-    if (!rect || fit) this.editFrame = rect
-    this.placeBoard(rect ?? { x: 0, z: 0, w: this.boardW, d: this.boardD })
-    if (!rect || fit) this.view()
-    else this.invalidate()
-  }
-  boardOverlay(rect: BoardRect) {
-    const f = this.editFrame!
-    return {
-      left: this.width / 2 + (rect.x - f.x - f.w / 2) * this.px,
-      top: this.height / 2 + (rect.z - f.z - f.d / 2) * this.px,
-      width: rect.w * this.px,
-      height: rect.d * this.px,
-    }
-  }
-  private setSize(w: number, d = w) {
-    this.boardW = w
-    this.boardD = d
-    this.size = Math.max(w, d)
-    this.placeBoard({ x: 0, z: 0, w, d })
-    const ratio = Math.max(1, this.size / SIZE)
-    this.sun.target.position.set(w / 2, 0, d / 2)
-    this.sun.position.set(w / 2 - 27 * ratio, 36 * ratio, d / 2 + 21 * ratio)
+  private light(center: T.Vector3, size: number) {
+    const ratio = Math.max(1, size / 24)
+    this.sun.target.position.copy(center)
+    this.sun.position.set(-27 * ratio, 36 * ratio, 21 * ratio).add(center)
     const span = 21 * ratio
     Object.assign(this.sun.shadow.camera, {
       left: -span,
@@ -271,31 +216,6 @@ export class Studio {
       far: 90 * ratio,
     })
     this.sun.shadow.camera.updateProjectionMatrix()
-    if (this.volume.image.width !== w + 2 || this.volume.image.height !== d + 2) {
-      this.volume.dispose()
-      this.data = new Uint8Array((w + 2) * (d + 2) * texHeight)
-      Object.assign(this.volume.image, { width: w + 2, height: d + 2, data: this.data })
-    }
-  }
-  private updateStuds() {
-    this.distant.value = !!this.editFrame || useDistantStuds(this.px, this.coarse)
-    this.patches.visible = !this.distant.value
-    if (this.distant.value) return
-    this.frustum.setFromProjectionMatrix(
-      new T.Matrix4().multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse),
-    )
-    const box = new T.Box3(),
-      matrix = new T.Matrix4()
-    let count = 0
-    for (let z = 0; z < this.boardD; z += PATCH_SIZE)
-      for (let x = 0; x < this.boardW; x += PATCH_SIZE) {
-        box.min.set(x, 0, z)
-        box.max.set(x + PATCH_SIZE, 0.2, z + PATCH_SIZE)
-        if (this.frustum.intersectsBox(box))
-          this.patches.setMatrixAt(count++, matrix.makeTranslation(x, 0, z))
-      }
-    this.patches.count = count
-    this.patches.instanceMatrix.needsUpdate = true
   }
   private resize() {
     const c = this.renderer.domElement
@@ -308,47 +228,30 @@ export class Studio {
     )
     this.renderer.setPixelRatio(dpr)
     this.renderer.setSize(this.width, this.height, false)
-    // A viewport change (e.g. phone rotation) must keep all handles reachable.
-    this.editFrame = this.editRect
     this.view()
   }
   view() {
     const { width, height, camera } = this
-    let { yaw, tilt, target } = this
-    const f = this.editFrame
-    if (f) {
-      // Keep a fixed overhead projection throughout each drag. Reframe on release.
-      yaw = 0
-      tilt = Math.PI / 2 - 0.000001
-      target = new T.Vector3(f.x + f.w / 2, 0, f.z + f.d / 2)
-      const area = resizeViewport(width, height)
-      this.px = Math.min(
-        (width * 0.704) / f.w,
-        (area.availableWidth * 0.9) / f.w,
-        (area.availableHeight * 0.88) / f.d,
-        55,
-      )
-    } else
-      this.px =
-        (Math.min(width / (width < 600 ? 36 : 40), height / 33.7) * this.zoom * SIZE) /
-        Math.max(16, this.size)
+    const { yaw, tilt, target } = this
+    this.px = Math.min(width / (width < 600 ? 32 : 36), height / 30) * this.zoom
     camera.left = -width / (2 * this.px)
     camera.right = -camera.left
     camera.top = height / (2 * this.px)
     camera.bottom = -camera.top
-    camera.position.setFromSphericalCoords(120, Math.PI / 2 - tilt, yaw).add(target)
+    const distance = Math.max(120, this.fitSize * 2, this.center.distanceTo(target) + this.fitSize + 120)
+    camera.far = Math.max(1000, distance * 2)
+    camera.position.setFromSphericalCoords(distance, Math.PI / 2 - tilt, yaw).add(target)
     camera.lookAt(target)
     camera.updateProjectionMatrix()
     camera.updateMatrixWorld()
-    this.updateStuds()
     this.onView?.()
     this.invalidate()
   }
   reset() {
     this.yaw = defaultYaw
     this.tilt = defaultTilt
-    this.zoom = 1
-    this.target.set(this.boardW / 2, this.modelHeight > 0 ? this.modelHeight : 1, this.boardD / 2)
+    this.zoom = Math.min(1, 20 / this.fitSize)
+    this.target.copy(this.center)
     this.view()
   }
   pan(dx: number, dy: number) {
@@ -357,7 +260,7 @@ export class Studio {
   }
   magnify(factor: number, anchor?: { x: number; z: number }) {
     const before = this.zoom
-    this.zoom = T.MathUtils.clamp(this.zoom * factor, 0.35, (5 * this.size) / SIZE)
+    this.zoom = T.MathUtils.clamp(this.zoom * factor, Math.min(0.2, 20 / this.fitSize), 5)
     if (anchor) {
       const rect = this.renderer.domElement.getBoundingClientRect()
       const amount = (1 - before / this.zoom) / this.px
@@ -380,11 +283,28 @@ export class Studio {
     return this.raycaster.ray
   }
   sync(bricks: Brick[], grid: Grid, skip?: Set<number>) {
-    this.modelHeight = Math.min(grid.height * PLATE * 0.35, 12)
-    if (this.boardW !== grid.size || this.boardD !== grid.depth) {
-      this.setSize(grid.size, grid.depth)
-      this.reset()
+    // Keep the old guide during a drag. The ghost can expand the guide
+    // without pulling its opposite edge toward the cursor.
+    if (!skip) this.grid = grid
+    this.layoutGrid()
+    if (grid.columns.size) {
+      this.center.set(
+        (grid.left + grid.right) / 2,
+        ((grid.bottom + grid.height) * PLATE) / 2,
+        (grid.front + grid.back) / 2,
+      )
+      this.fitSize = Math.max(
+        grid.right - grid.left,
+        grid.back - grid.front,
+        (grid.height - grid.bottom) * PLATE * 1.4,
+      )
+      this.origin.set(grid.left, grid.front, grid.bottom)
+    } else {
+      this.center.set(0, 0, 0)
+      this.fitSize = 20
+      this.origin.set(0, 0, 0)
     }
+    this.light(this.center, this.fitSize)
     const groups = new Map<Part, Brick[]>()
     for (const b of bricks)
       if (!skip?.has(b.id)) {
@@ -395,12 +315,16 @@ export class Studio {
       }
     this.fillBatches(groups, this.batches, this.material)
     this.data.fill(0)
-    const texSize = grid.size + 2
-    for (let z = 1; z <= grid.depth; z++) this.data.fill(255, z * texSize + 1, z * texSize + grid.size + 1)
+    const { width, height } = this.volume.image
     for (const [column, levels] of grid.columns) {
-      const idx = (column % grid.size) + 1 + (Math.floor(column / grid.size) + 1) * texSize
+      const row = Math.round(column / stride)
+      const x = column - row * stride - this.origin.x,
+        z = row - this.origin.y
+      if (x >= width - 2 || z >= height - 2) continue
+      const idx = x + 1 + (z + 1) * width
       for (const y of levels.keys()) {
-        if (y < texHeight - 2) this.data[idx + (y + 1) * texSize * (grid.depth + 2)] = 255
+        const level = y - this.origin.z
+        if (level < texHeight - 2) this.data[idx + (level + 1) * width * height] = 255
       }
     }
     this.volume.needsUpdate = true
@@ -449,6 +373,7 @@ export class Studio {
       : ''
     if (this.marked === state) return
     this.marked = state
+    this.layoutGrid(ghost ? bricks : undefined)
     const groups = new Map<Part, Brick[]>()
     this.outline.visible = bricks.length > 0
     if (bricks.length) {
@@ -493,16 +418,31 @@ export class Studio {
       })
   }
   snapshot() {
+    const visible = this.guide.visible
+    this.guide.visible = false
     this.renderer.render(this.scene, this.camera)
+    this.guide.visible = visible
+    this.invalidate()
     return this.renderer.domElement.toDataURL('image/png')
   }
   // A single render of all visible library thumbnails using the editor context.
   thumbnails(parts: Part[], paint: Paint, outputs: HTMLCanvasElement[]) {
-    if (!parts.length) return
+    this.previews(
+      parts.map((p) => [{ key: p.key, color: paint, x: 0, y: 0, z: 0, turn: 0, id: 1 }]),
+      outputs,
+    )
+  }
+  previews(items: Brick[][], outputs: HTMLCanvasElement[]) {
+    if (!items.length) return
+    if (items.length > 36) {
+      for (let i = 0; i < items.length; i += 36)
+        this.previews(items.slice(i, i + 36), outputs.slice(i, i + 36))
+      return
+    }
     const size = this.coarse ? 168 : 224,
       tileH = this.coarse ? 111 : 148,
-      cols = Math.min(6, parts.length),
-      rows = Math.ceil(parts.length / cols)
+      cols = Math.min(6, items.length),
+      rows = Math.ceil(items.length / cols)
     const scene = new T.Scene(),
       render = this.renderer
     const mat = plastic()
@@ -517,22 +457,48 @@ export class Studio {
     )
     cam.position.setFromSphericalCoords(12, Math.PI / 2 - 28 * rad, 34 * rad)
     cam.lookAt(0, 0, 0)
-    const meshes = parts.map((part, i) => {
-      const mesh = new T.InstancedMesh(geometry(part), mat, 1)
-      const { w, d, h } = part
+    const meshes: T.InstancedMesh[] = []
+    items.forEach((bricks, i) => {
+      const grid = new Grid(bricks)
+      const w = grid.right - grid.left,
+        d = grid.back - grid.front,
+        h = grid.height - grid.bottom
       const breadth = 0.83 * w + 0.56 * d
-      const height = (h * PLATE + (part.studs ? 0.18 : 0)) * 0.88 + (0.56 * w + 0.83 * d) * 0.47
+      const height =
+        (h * PLATE + (bricks.length > 1 || partOf(bricks[0]).studs ? 0.18 : 0)) * 0.88 +
+        (0.56 * w + 0.83 * d) * 0.47
       const s = Math.min(0.32, 0.84 / breadth, 0.55 / height)
       const point = new T.Vector3(
         (i % cols) + 0.5 - cols / 2,
         ((rows / 2 - 0.5 - Math.floor(i / cols)) * tileH) / size,
         0,
       ).applyQuaternion(cam.quaternion)
-      point.y -= ((h * PLATE + 0.12) * s) / 2
-      mesh.setColorAt(0, new T.Color(colors[paint]))
-      mesh.setMatrixAt(0, new T.Matrix4().makeScale(s, s, s).setPosition(point))
-      scene.add(mesh)
-      return mesh
+      const transform = new T.Matrix4()
+        .makeScale(s, s, s)
+        .setPosition(point)
+        .multiply(
+          new T.Matrix4().makeTranslation(
+            -grid.left - w / 2,
+            -(grid.bottom + h / 2) * PLATE - 0.06,
+            -grid.front - d / 2,
+          ),
+        )
+      const batches = new Map<Part, Brick[]>()
+      for (const b of bricks) {
+        if (enclosed(b, grid)) continue
+        const part = visiblePart(b, grid)
+        if (!batches.has(part)) batches.set(part, [])
+        batches.get(part)!.push(b)
+      }
+      for (const [part, list] of batches) {
+        const mesh = new T.InstancedMesh(geometry(part), mat, list.length)
+        list.forEach((b, j) => {
+          mesh.setColorAt(j, new T.Color(colors[b.color]))
+          mesh.setMatrixAt(j, matrix(b).premultiply(transform))
+        })
+        scene.add(mesh)
+        meshes.push(mesh)
+      }
     })
     const ratio = render.getPixelRatio()
     render.setPixelRatio(1)

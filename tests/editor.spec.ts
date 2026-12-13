@@ -6,7 +6,7 @@ function saved(page: Page): Promise<Project> {
 }
 async function fresh(page: Page) {
   await page.goto('/')
-  await expect(page.locator('#count')).toHaveText('284 bricks', { timeout: 25000 })
+  await expect(page.locator('#count')).toHaveText('0 bricks', { timeout: 25000 })
   await page.locator('#project').click()
   await page.locator('#new').click()
   await page.locator('#confirm').click()
@@ -23,19 +23,19 @@ test('build, move, invalid drop, paint, save, reopen, delete and undo', async ({
   const part = page.locator('[data-key=B2x2]')
   const pos = await board.boundingBox()
   const x = pos!.x + pos!.width / 2,
-    y = pos!.y + pos!.height / 2 + (pos!.height / 33.7) * 0.875
+    y = pos!.y + pos!.height / 2
   await part.dragTo(board, { targetPosition: { x: x - pos!.x, y: y - pos!.y } })
   await expect(page.locator('#count')).toHaveText('1 brick')
-  expect((await saved(page)).bricks[0]).toMatchObject({ key: 'B2x2', x: 11, z: 11, y: 0 })
+  expect((await saved(page)).bricks[0]).toMatchObject({ key: 'B2x2', x: -1, z: -1, y: 0 })
   await page.locator('.tabs button', { hasText: 'Plates' }).click()
   await page.locator('[data-key=P2x2]').click()
   await page.mouse.click(x, y - 24)
   const built = await saved(page)
-  expect(built.bricks[1]).toMatchObject({ key: 'P2x2', x: 11, z: 11, y: 3 })
+  expect(built.bricks[1]).toMatchObject({ key: 'P2x2', x: -1, z: -1, y: 3 })
   await page.mouse.move(x, y - 31)
   await page.mouse.down()
   await page.mouse.move(x + 35, y)
-  await page.mouse.move(pos!.x + 12, pos!.y + 20)
+  await page.mouse.move(pos!.x - 12, pos!.y + 20)
   await page.mouse.up()
   expect(await saved(page)).toEqual(built)
   await page.mouse.move(x, y - 31)
@@ -86,7 +86,7 @@ test('repeat placement, search, tile rejection and image export', async ({ page 
   await fresh(page)
   const board = await page.locator('#scene').boundingBox()
   const x = board!.x + board!.width / 2
-  const y = board!.y + board!.height / 2 + (board!.height / 33.7) * 0.875
+  const y = board!.y + board!.height / 2
   await page.locator('#search').fill('tile 2x2')
   await page.locator('[data-key=T2x2]').click()
   await page.mouse.click(x, y)
@@ -105,20 +105,15 @@ test('repeat placement, search, tile rejection and image export', async ({ page 
   expect(await file.failure()).toBeNull()
 })
 
-test('a larger board is undoable and survives reopening', async ({ page }) => {
+test('search and place on a hidden grid, then reopen', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   page.on('console', (m) => {
     if (m.type() === 'error') errors.push(m.text())
   })
   await fresh(page)
-  await page.locator('#board').click()
-  await page.locator('[data-preset="96"]').click()
-  await page.locator('#apply-board').click()
-  await expect(page.locator('#board-size')).toHaveText('96 × 96')
-  await page.locator('#undo').click()
-  await expect(page.locator('#board-size')).toHaveText('24 × 24')
-  await page.locator('#redo').click()
+  await page.locator('#grid').click()
+  await expect(page.locator('#grid')).toHaveAttribute('aria-pressed', 'false')
   await page.locator('.tabs button', { hasText: 'Modified' }).click()
   await expect(page.locator('[data-key=grille],[data-key=channel],[data-key=channel5]')).toHaveCount(0)
   await page.locator('#search').fill('channel')
@@ -129,59 +124,82 @@ test('a larger board is undoable and survives reopening', async ({ page }) => {
   await page.locator('[data-key=frame]').click()
   await page.locator('#scene').click()
   const build = await saved(page)
-  expect(build.size).toBe(96)
+  expect(build).not.toHaveProperty('size')
   expect(build.bricks[0].key).toBe('frame')
   await page.reload()
-  await expect(page.locator('#board-size')).toHaveText('96 × 96')
   await expect(page.locator('#count')).toHaveText('1 brick')
   expect(errors).toEqual([])
 })
-async function handle(page: Page, edge: string) {
-  const frame = (await page.locator('#board-outline').boundingBox())!
-  const rect = (await page.locator('[data-edge=' + edge + ']').boundingBox())!
-  const width = parseInt(await page.locator('#dimensions').innerText())
-  return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, px: frame.width / width }
-}
-test('resize by dragging on a populated build, cancel, then apply a corner and undo', async ({ page }) => {
-  await page.goto('/')
-  await page.locator('#project').click()
-  await page.locator('#resize').click()
-  const east = await handle(page, 'e')
-  await page.mouse.move(east.x, east.y)
+test('build underneath, group, store, reopen and combine three sections', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+  await fresh(page)
+  const rect = (await page.locator('#scene').boundingBox())!
+  const x = rect.x + rect.width / 2,
+    y = rect.y + rect.height / 2
+  const brick = page.locator('[data-key=B2x2]')
+  await brick.click()
+  await page.mouse.click(x, y)
+  await brick.click()
+  await expect(page.locator('#above,#below')).toHaveCount(0)
+  await page.mouse.move(x - 192, y + 70)
   await page.mouse.down()
-  await page.mouse.move(east.x - 12 * east.px, east.y)
-  await expect(page.locator('#resize-hint')).toHaveText('Stopped at the edge of your build')
-  await page.mouse.move(east.x + 3 * east.px, east.y)
-  await expect(page.locator('#dimensions')).toHaveText('27 × 24')
+  await page.mouse.move(x - 192, y - 57, { steps: 8 })
   await page.mouse.up()
-  await page.locator('#cancel-board').click()
-  await expect(page.locator('#board-size')).toHaveText('24 × 24')
-  await expect(page.locator('#undo')).toBeDisabled()
-  await page.keyboard.press('g')
-  const nw = await handle(page, 'nw')
-  await page.mouse.move(nw.x, nw.y)
-  await page.mouse.down()
-  await page.mouse.move(nw.x - 2 * nw.px, nw.y - 3 * nw.px, { steps: 3 })
-  await page.mouse.up()
-  await expect(page.locator('#dimensions')).toHaveText('26 × 27')
-  await page.locator('#apply-board').click()
-  const after = await saved(page)
-  expect(after).toMatchObject({ size: 26, depth: 27 })
-  await page.locator('#undo').click()
-  const original = await saved(page)
-  expect(original.bricks).toHaveLength(284)
-  expect(after.bricks).toEqual(original.bricks.map((b) => ({ ...b, x: b.x + 2, z: b.z + 3 })))
-  await page.locator('#redo').click()
-  await page.reload()
-  await expect(page.locator('#board-size')).toHaveText('26 × 27')
-  await expect(page.locator('#count')).toHaveText('284 bricks')
-  await page.keyboard.press('g')
-  await page.locator('[data-edge=w]').press('ArrowLeft')
-  await expect(page.locator('#dimensions')).toHaveText('27 × 27')
+  await page.mouse.click(x, y)
+  expect((await saved(page)).bricks.map((b) => b.y)).toEqual([0, -3])
+  await page.mouse.dblclick(x, y - 10)
+  await expect(page.locator('#selection-info')).toHaveText('2 selected')
+  await page.locator('#group').click()
   await page.keyboard.press('Escape')
-  await expect(page.locator('#board-size')).toHaveText('26 × 27')
+  await page.mouse.click(x, y - 10)
+  await expect(page.locator('#selection-info')).toHaveText('2 grouped')
+  await page.locator('#set-aside').click()
+  await page.locator('#title-input').fill('Engine')
+  await page.locator('#confirm').click()
+  await expect(page.locator('#count')).toHaveText('0 bricks')
+  await page.getByRole('button', { name: 'Blue', exact: true }).click()
+  await brick.click()
+  await page.mouse.click(x, y)
+  await page.locator('#shelf').click()
+  await page.locator('#store-all').click()
+  await page.locator('#title-input').fill('Cab')
+  await page.locator('#confirm').click()
+  await page.reload()
+  await expect(page.locator('#shelf-count')).toHaveText('2')
+  await page.locator('#search').fill('plate 8x4')
+  await page.locator('[data-key=P8x4]').click()
+  await page.mouse.click(x, y)
+  const recall = async (name: string) => {
+    await page.locator('#shelf').click()
+    await page.locator('#shelf-list button', { hasText: name }).click()
+  }
+  await recall('Engine')
+  await page.keyboard.press('Escape')
+  expect((await saved(page)).shelf).toHaveLength(2)
+  await recall('Engine')
+  await page.mouse.click(x - 42, y - 18)
+  await recall('Cab')
+  await page.mouse.click(x + 42, y + 5)
+  const train = await saved(page)
+  expect(train.shelf).toBeUndefined()
+  expect(train.bricks.map((b) => b.y)).toEqual([0, 4, 1, 1])
+  await page.locator('#undo').click()
+  expect((await saved(page)).shelf![0].name).toBe('Cab')
+  await page.locator('#redo').click()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.press('Control+g')
+  await page.reload()
+  await page.mouse.click(x, y)
+  await expect(page.locator('#selection-info')).toHaveText('4 grouped')
+  await page.locator('#ungroup').click()
+  expect((await saved(page)).bricks.every((b) => b.group === undefined)).toBe(true)
+  expect(errors).toEqual([])
 })
-test('phone can drag a corner, apply and build on a rectangular board', async ({ browser, baseURL }) => {
+test('parking and snapping a group below on a phone', async ({ browser, baseURL }) => {
   const page = await browser.newPage({
     baseURL,
     isMobile: true,
@@ -189,103 +207,72 @@ test('phone can drag a corner, apply and build on a rectangular board', async ({
     viewport: { width: 390, height: 844 },
   })
   await fresh(page)
-  await page.locator('#board').tap()
-  const { x, y, px } = await handle(page, 'se')
+  const rect = (await page.locator('#scene').boundingBox())!
+  const x = rect.x + rect.width / 2,
+    y = rect.y + rect.height / 2
+  const addBrick = async (offset: number) => {
+    await page.locator('#browse').tap()
+    await page.locator('[data-key=B4x2]').tap()
+    await page.touchscreen.tap(x, y + offset)
+  }
+  await addBrick(0)
+  await addBrick(-12)
+  await page.locator('#multi').tap()
+  await page.locator('#select-all').tap()
+  await page.locator('#group').tap()
+  await page.locator('#set-aside').tap()
+  await page.locator('#confirm').tap()
+  await addBrick(0)
+  await page.locator('#shelf').tap()
+  await page.locator('#shelf-list button').tap()
   const cdp = await page.context().newCDPSession(page)
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] })
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [{ x: 48, y: y + 70, id: 1 }],
+  })
   await cdp.send('Input.dispatchTouchEvent', {
     type: 'touchMove',
-    touchPoints: [{ x: x + 3 * px, y: y + 5 * px, id: 1 }],
+    touchPoints: [{ x: 48, y: y - 60, id: 1 }],
   })
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
-  await expect(page.locator('#dimensions')).toHaveText('27 × 29')
-  await page.locator('#ground-color').tap()
-  await page.locator('#ground-palette [aria-label=Sky]').tap()
-  await page.locator('#apply-board').tap()
-  await page.locator('#browse').tap()
-  await page.locator('[data-key=B2x1]').tap()
-  await page.touchscreen.tap(195, 480)
-  expect(await saved(page)).toMatchObject({
-    size: 27,
-    depth: 29,
-    ground: 'Sky',
-    bricks: [{ key: 'B2x1', color: 'Red' }],
-  })
-  await page.reload()
-  await page.locator('#board').tap()
-  await expect(page.locator('#dimensions')).toHaveText('27 × 29')
-  await expect(page.locator('#ground-palette [aria-label=Sky]')).toHaveAttribute('aria-pressed', 'true')
+  await page.touchscreen.tap(x, y)
+  expect((await saved(page)).bricks.map((b) => b.y)).toEqual([0, -6, -3])
   await page.close()
 })
-test('ground color previews, cancels, applies, undoes, exports and resets separately from brick paint', async ({
-  page,
-}) => {
+test('blank workspace, legacy files, shelf export and invalid placements', async ({ page }) => {
   await fresh(page)
-  const original = await saved(page)
-  const choose = async (paint: string) => {
-    await page.locator('#ground-color').click()
-    await page.locator('#ground-palette').getByRole('button', { name: paint, exact: true }).click()
+  await expect(page.locator('#files button')).toHaveText(['New build', 'Rename build', 'Open build'])
+  const model = {
+    name: 'Stack',
+    bricks: [
+      { id: 1, key: 'B2x2', x: 12, z: 12, y: 0, turn: 0, color: 'Blue' },
+      { id: 2, key: 'round2', x: 12, z: 12, y: 3, turn: 0, color: 'Lime' },
+    ],
   }
-  await page.keyboard.press('g')
-  await choose('Navy')
-  await expect(page.locator('#ground-name')).toHaveText('Navy')
-  expect(await saved(page)).toEqual(original)
-  await page.locator('#cancel-board').click()
-  await page.keyboard.press('g')
-  await expect(page.locator('#ground-reset')).toHaveAttribute('aria-pressed', 'true')
-  await choose('Tan')
-  await page.locator('#apply-board').click()
-  expect(await saved(page)).toEqual({ ...original, ground: 'Tan' })
-  await page.locator('#undo').click()
-  expect(await saved(page)).toEqual(original)
-  await page.locator('#redo').click()
-  await page.locator('#export').click()
-  const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#json').click()])
-  await page.locator('#board').click()
-  await page.locator('#ground-color').click()
-  await page.locator('#ground-reset').click()
-  await page.locator('#apply-board').click()
-  expect(await saved(page)).toEqual(original)
-  await page.locator('#file').setInputFiles(await download.path())
+  const old = { ...model, ground: 'Sky', size: 48 }
+  await page.locator('#file').setInputFiles({
+    name: 'Old.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(old)),
+  })
   await page.locator('#confirm').click()
-  expect(await saved(page)).toEqual({ ...original, ground: 'Tan' })
-  await expect(page.locator('#color-name')).toHaveText('Red')
-})
-test('all eight handles remain reachable on narrow boards after rotating a phone', async ({
-  browser,
-  baseURL,
-}) => {
-  const page = await browser.newPage({
-    baseURL,
-    isMobile: true,
-    hasTouch: true,
-    viewport: { width: 390, height: 844 },
-  })
-  await fresh(page)
-  await page.locator('#board').tap()
-  await page.locator('[data-preset="96"]').tap()
-  const west = await handle(page, 'w')
-  await page.mouse.move(west.x, west.y)
-  await page.mouse.down()
-  await page.mouse.move(west.x + 93 * west.px, west.y)
-  await page.mouse.up()
-  await expect(page.locator('#dimensions')).toHaveText('8 × 96')
-  await page.setViewportSize({ width: 844, height: 390 })
-  await expect(page.locator('#board-editor')).toHaveClass(/landscape/)
-  const handles = page.locator('.handle')
-  await expect(handles).toHaveCount(8)
-  for (const button of await handles.all()) {
-    await expect(button).toBeInViewport({ ratio: 0.99 })
-    expect(
-      await button.evaluate((el) => {
-        const r = el.getBoundingClientRect()
-        return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === el
-      }),
-    ).toBe(true)
-  }
-  await page.locator('#apply-board').tap()
-  expect(await saved(page)).toMatchObject({ size: 8, depth: 96 })
-  await page.close()
+  expect(await saved(page)).toEqual(model)
+  await page.locator('#shelf').click()
+  await page.locator('#store-all').click()
+  await page.locator('#confirm').click()
+  await page.locator('#export').click()
+  const [file] = await Promise.all([page.waitForEvent('download'), page.locator('#json').click()])
+  await page.locator('#file').setInputFiles(await file.path())
+  await page.locator('#confirm').click()
+  const stored = await saved(page)
+  expect(stored.shelf![0].bricks).toHaveLength(2)
+  await page.locator('#search').fill('tile 4x4')
+  await page.locator('[data-key=T4x4]').click()
+  await page.locator('#scene').click()
+  await page.locator('#shelf').click()
+  await page.locator('#shelf-list button').click()
+  await page.locator('#scene').click()
+  expect((await saved(page)).shelf).toEqual(stored.shelf)
 })
 test('repeat, multi-select, recolor, rotate, move, duplicate and delete in a single undo step', async ({
   page,
@@ -293,7 +280,7 @@ test('repeat, multi-select, recolor, rotate, move, duplicate and delete in a sin
   await fresh(page)
   const rect = (await page.locator('#scene').boundingBox())!
   const x = rect.x + rect.width / 2,
-    y = rect.y + rect.height / 2 + (rect.height / 33.7) * 0.875
+    y = rect.y + rect.height / 2
   await page.locator('[data-key=B2x2]').click()
   await page.locator('#repeat').click()
   await page.mouse.click(x, y)
@@ -309,7 +296,7 @@ test('repeat, multi-select, recolor, rotate, move, duplicate and delete in a sin
   await page.mouse.down()
   await page.mouse.move(x - 80, y + 12, { steps: 3 })
   await page.mouse.up()
-  expect((await saved(page)).bricks[0].x).not.toBe(11)
+  expect((await saved(page)).bricks[0].x).not.toBe(-1)
   await page.locator('#rotate').click()
   expect((await saved(page)).bricks.map((b) => b.turn)).toEqual([1, 1])
   await page.locator('#duplicate').click()
@@ -320,7 +307,7 @@ test('repeat, multi-select, recolor, rotate, move, duplicate and delete in a sin
   await page.locator('#undo').click()
   await expect(page.locator('#count')).toHaveText('4 bricks')
 })
-test('phone builds repeatedly from the shape groups on a 48-stud board', async ({ browser, baseURL }) => {
+test('phone builds repeatedly from shape groups outside the initial grid', async ({ browser, baseURL }) => {
   const page = await browser.newPage({
     baseURL,
     isMobile: true,
@@ -330,17 +317,16 @@ test('phone builds repeatedly from the shape groups on a 48-stud board', async (
   await page.goto('/')
   await page.locator('#project').tap()
   await page.locator('#new').tap()
-  await page.locator('[data-size="48"]').tap()
   await page.locator('#confirm').tap()
   await page.locator('#browse').tap()
   await page.locator('.tabs button', { hasText: 'Round' }).tap()
   await page.locator('[data-key=round2]').tap()
   await page.locator('#repeat').tap()
-  await page.touchscreen.tap(164, 444)
-  await page.touchscreen.tap(223, 444)
+  await page.touchscreen.tap(30, 550)
+  await page.touchscreen.tap(360, 550)
   await page.locator('#cancel-tool').tap()
   const build = await saved(page)
-  expect(build.size).toBe(48)
+  expect(Math.abs(build.bricks[0].x - build.bricks[1].x)).toBeGreaterThan(20)
   expect(build.bricks.map((b) => b.key)).toEqual(['round2', 'round2'])
   await page.close()
 })

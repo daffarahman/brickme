@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <meta
       name="description"
-      content="Build your own 3D models in Brickme. Drag bricks, plates and tiles onto a studded baseplate and save your build on your device."
+      content="Build 3D brick models on an automatic grid. Group pieces, set sections aside and snap them together in Brickme."
     />
     <meta name="page-type" content="software" />
     <meta name="site-kind" content="software" />
@@ -19,15 +19,12 @@
       <span class="divider brand-rule"></span>
       <div class="menu-wrap project">
         <button id="project" aria-haspopup="true" aria-expanded="false" title="Project menu">
-          <span id="name">Sunny Cottage</span><i data-lucide="chevron-down"></i>
+          <span id="name">Untitled build</span><i data-lucide="chevron-down"></i>
         </button>
         <div id="files" class="menu floating" hidden>
           <button id="new"><i data-lucide="file-plus-2"></i>New build</button>
-          <button id="resize"><i data-lucide="scaling"></i>Baseplate size &amp; color</button>
           <button id="rename"><i data-lucide="pencil"></i>Rename build</button>
           <button id="open"><i data-lucide="folder-open"></i>Open build</button>
-          <hr />
-          <button id="example"><i data-lucide="house"></i>Load Sunny Cottage</button>
           <input type="file" id="file" accept=".json,application/json" hidden />
         </div>
       </div>
@@ -45,6 +42,17 @@
         <button id="help" title="Controls and shortcuts (?)" aria-label="Controls and shortcuts">
           <i data-lucide="circle-help"></i>
         </button>
+        <div class="menu-wrap">
+          <button id="shelf" title="Shelf" aria-label="Shelf" aria-haspopup="true" aria-expanded="false">
+            <i data-lucide="archive"></i><span>Shelf</span><small id="shelf-count" hidden></small>
+          </button>
+          <div id="assemblies" class="menu floating" hidden>
+            <h2>Shelf</h2>
+            <p id="shelf-hint"></p>
+            <div id="shelf-list"></div>
+            <button id="store-all"><i data-lucide="archive"></i>Set all aside</button>
+          </div>
+        </div>
         <div class="menu-wrap">
           <button class="primary" id="export" aria-label="Export" aria-haspopup="true" aria-expanded="false">
             <i data-lucide="download"></i><span>Export</span>
@@ -90,40 +98,10 @@
         </div>
       </aside>
       <section id="workspace" aria-label="Build area" data-enter>
-        <div id="board-editor" role="region" aria-label="Baseplate size and color" hidden>
-          <div class="resize-bar floating">
-            <i data-lucide="scaling"></i>
-            <strong id="dimensions" aria-live="polite"></strong>
-            <button
-              id="ground-color"
-              aria-label="Ground color"
-              aria-expanded="false"
-              aria-controls="ground-picker"
-              title="Ground color"
-            >
-              <span class="ground-chip"></span><span>Ground color</span><i data-lucide="chevron-down"></i>
-            </button>
-            <div id="ground-picker" class="floating" role="group" aria-label="Choose ground color" hidden>
-              <div class="ground-title">
-                <strong id="ground-name"></strong>
-                <button id="ground-reset"><span class="ground-chip"></span>Default green</button>
-              </div>
-              <div id="ground-palette" class="palette"></div>
-            </div>
-            <span class="divider"></span>
-            <button id="cancel-board">Cancel</button>
-            <button id="apply-board" class="primary"><i data-lucide="check"></i>Apply</button>
-          </div>
-          <div id="board-outline"><div id="board-handles"></div></div>
-          <div class="resize-bottom">
-            <span id="resize-hint"></span>
-            <div id="resize-presets" class="floating"></div>
-          </div>
-        </div>
         <canvas
           id="scene"
           tabindex="0"
-          aria-label="3D baseplate. Drag a part here or choose a part and tap a stud. Press question mark for controls."
+          aria-label="3D workspace. Drag a part here or choose a part and tap to place. Press question mark for controls."
         ></canvas>
         <div id="unsupported" class="floating" hidden>
           Brickme needs WebGL 2. Enable hardware acceleration or open this page in another browser.
@@ -156,20 +134,21 @@
             <i data-lucide="trash-2"></i>
           </button>
         </div>
+        <p id="start-hint" hidden>Choose a part, then tap anywhere to start.</p>
         <div class="orientation" aria-label="Camera views">
           <div id="cube">
             <button data-yaw="0">Front</button>
             <button data-yaw="90">Right</button>
             <button data-yaw="180">Back</button>
             <button data-yaw="270">Left</button>
-            <button data-yaw="top">Top</button>
+            <span aria-hidden="true">Top</span>
+            <span aria-hidden="true">Bottom</span>
           </div>
         </div>
         <div class="stats">
           <i data-lucide="box"></i><span id="count">0 bricks</span><span class="divider"></span>
-          <button id="board" title="Baseplate size and color (G)" aria-label="Baseplate size and color">
-            <i data-lucide="grid-3x3"></i><span id="board-size">24 × 24</span
-            ><i data-lucide="chevron-down"></i>
+          <button id="grid" title="Show grid (G)" aria-label="Show grid" aria-pressed="true">
+            <i data-lucide="grid-3x3"></i><span>Grid</span>
           </button>
         </div>
         <div class="camera">
@@ -185,6 +164,14 @@
         <div id="notice" role="status"></div>
         <div id="placing" class="floating" hidden>
           <span id="selection-info" role="status"></span>
+          <button id="select-all" title="Select all (Ctrl + A)"><i data-lucide="scan"></i>All</button>
+          <button id="group" title="Group (Ctrl + G)"><i data-lucide="group"></i>Group</button>
+          <button id="ungroup" title="Ungroup (Ctrl + Shift + G)">
+            <i data-lucide="ungroup"></i>Ungroup
+          </button>
+          <button id="set-aside" title="Move selection to the shelf">
+            <i data-lucide="archive"></i>Set aside
+          </button>
           <button id="repeat" aria-label="Repeat placement" title="Repeat placement" aria-pressed="false">
             <i data-lucide="repeat-2"></i>Repeat
           </button>
@@ -205,8 +192,14 @@
       </div>
       <div id="guide">
         <p>
-          Drag a part onto the baseplate or onto an exposed stud. You can also choose a part, then tap to
-          place it. Red means it won’t fit.
+          Choose a part and tap anywhere to place it. The grid grows with your build. Drag empty space to look
+          underneath and attach parts from below. Red means a piece won’t fit. Look under Plates for large
+          movable bases.
+        </p>
+        <p>
+          Select several bricks and choose <strong>Group</strong> to keep them together.
+          <strong>Set aside</strong> moves a selection to this build’s shelf. Pick it up from the shelf and
+          tap to place it back.
         </p>
         <dl>
           <dt>Orbit</dt>
@@ -217,8 +210,16 @@
           <dd>Scroll or pinch</dd>
           <dt>Move</dt>
           <dd>Drag a brick</dd>
+          <dt>Select connected</dt>
+          <dd>Double-click or double-tap a brick</dd>
           <dt>Multi-select</dt>
           <dd>M, then tap bricks or Shift-click</dd>
+          <dt>Select all</dt>
+          <dd>Ctrl / Cmd + A</dd>
+          <dt>Group</dt>
+          <dd>Ctrl / Cmd + G</dd>
+          <dt>Ungroup</dt>
+          <dd>Ctrl / Cmd + Shift + G</dd>
           <dt>Place copies</dt>
           <dd>Tap Repeat or hold Shift</dd>
           <dt>Rotate</dt>
@@ -231,8 +232,8 @@
           <dd>B / I</dd>
           <dt>Reset view</dt>
           <dd>F</dd>
-          <dt>Edit baseplate</dt>
-          <dd>G, then drag edges or pick a ground color</dd>
+          <dt>Show or hide grid</dt>
+          <dd>G</dd>
           <dt>Cancel tool</dt>
           <dd>Esc</dd>
         </dl>
@@ -243,14 +244,10 @@
       </div>
       <form id="edit">
         <label id="build-label"
-          >Build name<input id="title-input" required maxlength="50" autocomplete="off"
+          ><span id="name-label">Build name</span
+          ><input id="title-input" required maxlength="50" autocomplete="off"
         /></label>
-        <fieldset id="sizes" hidden>
-          <legend>Baseplate size</legend>
-          <div></div>
-        </fieldset>
-        <p id="size-note" role="status" hidden></p>
-        <p id="replace-note">This replaces the current build. You can undo it.</p>
+        <p id="replace-note">This replaces the current build and its shelf. You can undo it.</p>
         <button class="primary" id="confirm">Create build</button>
       </form>
     </dialog>
