@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js'
-import { PLATE, SIZE, footprint, partOf, catalog, type Brick, type Part, type Grid } from './model.ts'
+import { PLATE, SIZE, footprint, partOf, catalog, cell, type Brick, type Part, type Grid } from './model.ts'
 
 export const basePart: Part = {
   key: 'base',
@@ -55,6 +55,43 @@ function studGeometry(detail: number) {
 }
 const stud = studGeometry(16)
 const baseStud = studGeometry(12)
+export const PATCH_SIZE = 8
+export function useDistantStuds(pxPerStud: number, coarse: boolean) {
+  return pxPerStud < (coarse ? 13 : 10)
+}
+export function boardPart(size: number): Part {
+  return { ...basePart, key: 'board' + size, studs: false, w: size, d: size }
+}
+export function studPatch() {
+  const tiles = []
+  for (let x = 0; x < PATCH_SIZE; x++)
+    for (let z = 0; z < PATCH_SIZE; z++) tiles.push(baseStud.clone().translate(x + 0.5, -0.01, z + 0.5))
+  return mergeGeometries(tiles, false)
+}
+
+// A solid brick can only disappear when every surface is behind another solid
+// cell. Curves, openings, and inset shapes must never count as opaque neighbors.
+export function enclosed(b: Brick, grid: Grid) {
+  if (partOf(b).shape !== 'box') return false
+  const { w, d, h } = footprint(b)
+  const right = b.x + w,
+    back = b.z + d,
+    top = b.y + h
+  if (top >= grid.height || !b.x || !b.z || right >= grid.size || back >= grid.depth) return false
+  function solid(x: number, z: number, y: number) {
+    const other = grid.get(x, z, y)
+    return other && partOf(other).shape === 'box'
+  }
+  for (let x = b.x; x < right; x++)
+    for (let z = b.z; z < back; z++) {
+      if (!solid(x, z, top) || (b.y > 0 && !solid(x, z, b.y - 1))) return false
+    }
+  for (let y = b.y; y < top; y++) {
+    for (let x = b.x; x < right; x++) if (!solid(x, b.z - 1, y) || !solid(x, back, y)) return false
+    for (let z = b.z; z < back; z++) if (!solid(b.x - 1, z, y) || !solid(right, z, y)) return false
+  }
+  return true
+}
 
 // Fully covered plates use the existing tile batch. Other shapes share a
 // studless variant. The model retains the original key for picking and saving.
@@ -65,10 +102,12 @@ export function visiblePart(b: Brick, grid: Grid) {
   const { w, h, d } = footprint(b)
   for (let i = b.x; i < b.x + w; i++)
     for (let j = b.z; j < b.z + d; j++) {
+      if (cell(b, i, j) !== '#') continue
       const above = grid.get(i, j, b.y + h)
       if (!above || ['flower', 'fence'].includes(partOf(above).shape)) return design
     }
-  if (design.category === 'Plates') return catalog.get('T' + design.key.slice(1))!
+  const tile = design.category === 'Plates' && catalog.get('T' + design.key.slice(1))
+  if (tile) return tile
   if (!covered.has(b.key)) covered.set(b.key, { ...design, studs: false, key: b.key + '-covered' })
   return covered.get(b.key)!
 }
@@ -109,23 +148,95 @@ export function geometry(p: Part): T.BufferGeometry {
   if (shape === 'box')
     box(w - 0.025, h - 0.018, d - 0.025, 0, h / 2, 0, undefined, p.key === 'base' ? 0.075 : 0.043)
   if (shape === 'round') cylinder(w * 0.492, h - 0.02, 0, h / 2, 0)
-  if (shape === 'slope') {
-    const path = new T.Shape()
-    path
-      .moveTo(-0.94, 0)
-      .lineTo(0.94, 0)
-      .lineTo(0.94, 0.22)
-      .lineTo(-0.38, h - 0.08)
-      .lineTo(-0.94, h - 0.08)
-      .closePath()
-    let g: T.BufferGeometry = new T.ExtrudeGeometry(path, {
-      depth: w - 0.1,
-      bevelThickness: 0.03,
-      bevelSize: 0.03,
-      bevelSegments: 2,
+  function extrusion(path: T.Shape, depth: number) {
+    const g = new T.ExtrudeGeometry(path, {
+      depth: depth - 0.055,
+      bevelThickness: 0.027,
+      bevelSize: 0.025,
+      bevelSegments: 1,
+      curveSegments: 10,
     })
-    g = g.translate(0, 0.04, -(w - 0.1) / 2).rotateY(-Math.PI / 2)
-    add(mergeVertices(g), 0, 0, 0)
+    g.deleteAttribute('uv')
+    return mergeVertices(g.translate(0, 0, -(depth - 0.055) / 2))
+  }
+  if (['slope', 'vent', 'curve', 'inverse'].includes(shape)) {
+    const path = new T.Shape()
+    const back = -d / 2 + 0.048,
+      front = d / 2 - 0.048,
+      top = h - 0.042
+    path.moveTo(back, 0.041)
+    if (shape === 'inverse')
+      path
+        .lineTo(back + 0.92, 0.041)
+        .lineTo(front, h - 0.28)
+        .lineTo(front, top)
+    else {
+      const end = p.layout ? back + 0.92 : back + 0.023
+      path.lineTo(front, 0.041).lineTo(front, 0.206)
+      if (shape === 'curve') path.quadraticCurveTo(front, top, end, top)
+      else path.lineTo(end, top)
+    }
+    path.lineTo(back, top).closePath()
+    add(extrusion(path, w - 0.034).rotateY(-Math.PI / 2), 0, 0, 0)
+    if (shape === 'vent')
+      for (let i = 0; i < 5; i++) {
+        const z = -0.66 + i * 0.32
+        box(0.82, 0.097, 0.137, 0, 0.514 - 0.29 * z, z)
+      }
+  }
+  if (shape === 'corner') {
+    box(1.972, h - 0.02, 0.98, 0, h / 2, -0.5)
+    box(0.975, h - 0.02, 1.008, -0.5, h / 2, 0.482)
+  }
+  if (shape === 'frame' || shape === 'facet' || shape === 'beam' || shape === 'ring') {
+    const path = new T.Shape()
+    if (shape === 'ring') {
+      path.absarc(0, 0, w / 2 - 0.052, 0, Math.PI * 2, false)
+      const hole = new T.Path()
+      hole.absarc(0, 0, w / 2 - 0.91, 0, Math.PI * 2, true)
+      path.holes.push(hole)
+    } else {
+      const right = w / 2 - 0.05,
+        top = (shape === 'beam' ? h : d) / 2 - 0.05
+      path.moveTo(-right, -top)
+      if (shape === 'facet') path.lineTo(-0.04, -top).lineTo(right, 0.04)
+      else path.lineTo(right, -top)
+      path.lineTo(right, top).lineTo(-right, top).closePath()
+      if (shape === 'beam')
+        for (let i = 0; i < Math.max(1, w - 1); i++) {
+          const hole = new T.Path()
+          hole.absarc(w === 1 ? 0 : i + 1 - w / 2, 0, 0.31, 0, 2 * Math.PI, true)
+          path.holes.push(hole)
+        }
+      if (shape === 'frame') {
+        const hole = new T.Path()
+        hole.moveTo(-1.04, -1.04).lineTo(-1.04, 1.04).lineTo(1.04, 1.04).lineTo(1.04, -1.04).closePath()
+        path.holes.push(hole)
+      }
+    }
+    const g = shape === 'beam' ? extrusion(path, d - 0.03) : extrusion(path, h - 0.025).rotateX(-Math.PI / 2)
+    add(g, 0, h / 2, 0)
+  }
+  if (shape === 'cone') {
+    cylinder(w * 0.49, 0.28, 0, 0.155, 0)
+    add(new T.CylinderGeometry(0.38, w * 0.49, h - 0.29, 24), 0, (h + 0.26) / 2, 0)
+  }
+  if (shape === 'dome') {
+    const radius = w * 0.49
+    cylinder(radius, h - radius + 0.016, 0, (h - radius) / 2 + 0.02, 0)
+    add(new T.SphereGeometry(radius, 24, 10, 0, 2 * Math.PI, 0, Math.PI / 2), 0, h - radius - 0.01, 0)
+  }
+  if (shape === 'grille' || shape === 'channel') {
+    box(1.973, h - 0.024, 0.75, 0, h / 2, -0.105)
+    for (const s of [-1, 1]) box(1.97, 0.149, 0.969, 0, h / 2 + s * (h / 2 - 0.091), 0)
+    if (shape === 'channel') {
+      for (const s of [-1, 1]) box(0.536, h - 0.065, 0.293, s * 0.707, h / 2, 0.337)
+    } else for (let i = 0; i < 4; i++) box(1.955, 0.123, 0.251, 0, 0.246 + i * 0.236, 0.362)
+  }
+  if (shape === 'grate') {
+    box(1.966, 0.131, 0.966, 0, 0.077, 0, '#28303d')
+    for (const s of [-1, 1]) box(0.184, 0.271, 0.964, s * 0.884, 0.25, 0)
+    for (const z of [-0.39, -0.13, 0.13, 0.39]) box(1.665, 0.272, 0.15, 0, 0.25, z)
   }
   if (shape === 'window') {
     box(w - 0.33, h - 0.28, 0.32, 0, h / 2, 0, '#53b7ed')
@@ -164,6 +275,7 @@ export function geometry(p: Part): T.BufferGeometry {
   if (p.studs) {
     for (let x = 0; x < w; x++)
       for (let z = 0; z < d; z++) {
+        if (p.layout && p.layout[z][x] !== '#') continue
         pieces.push(
           (p.key === 'base' ? baseStud : stud).clone().translate(x + 0.5 - w / 2, h - 0.01, z + 0.5 - d / 2),
         )

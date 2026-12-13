@@ -1,5 +1,5 @@
 import { Box3, Vector3, type Ray } from 'three'
-import { SIZE, PLATE, type Brick, type Grid, footprint } from './model.ts'
+import { PLATE, type Brick, type Grid, footprint } from './model.ts'
 
 export type Hit = { brick?: Brick; x: number; z: number; y: number; side: 'x' | 'z' | 'y' }
 
@@ -7,7 +7,7 @@ export type Hit = { brick?: Brick; x: number; z: number; y: number; side: 'x' | 
 // and the number of same-shape instances on the board.
 export function pick(ray: Ray, grid: Grid): Hit | undefined {
   const pos = new Vector3(),
-    box = new Box3(new Vector3(), new Vector3(SIZE, Math.max(1, grid.height) * PLATE, SIZE))
+    box = new Box3(new Vector3(), new Vector3(grid.size, Math.max(1, grid.height) * PLATE, grid.depth))
   if (ray.direction.y >= 0) return
   if (box.containsPoint(ray.origin)) pos.copy(ray.origin)
   else if (!ray.intersectBox(box, pos)) return
@@ -24,7 +24,7 @@ export function pick(ray: Ray, grid: Grid): Hit | undefined {
   const dist = new Vector3(until(pos.x, dir.x), until(pos.y, dir.y), until(pos.z, dir.z))
   let side: Hit['side'] = 'y',
     t = 0
-  while (cell.x >= 0 && cell.z >= 0 && cell.x < SIZE && cell.z < SIZE) {
+  while (cell.x >= 0 && cell.z >= 0 && cell.x < grid.size && cell.z < grid.depth) {
     const brick = grid.get(cell.x, cell.z, cell.y)
     if (brick || cell.y < 0) {
       const point = pos.addScaledVector(dir, t)
@@ -66,7 +66,7 @@ export function snap(b: Brick, hit: Hit, grid: Grid): Brick {
     x = Math.max(a.x - w + 1, Math.min(a.x + size.w - 1, x))
     z = Math.max(a.z - d + 1, Math.min(a.z + size.d - 1, z))
   }
-  x = Math.max(0, Math.min(SIZE - w, x))
-  z = Math.max(0, Math.min(SIZE - d, z))
+  x = Math.max(0, Math.min(grid.size - w, x))
+  z = Math.max(0, Math.min(grid.depth - d, z))
   return { ...b, x, z, y }
 }

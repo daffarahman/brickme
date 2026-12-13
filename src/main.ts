@@ -1,4 +1,7 @@
 import './style.css'
+import './resize.css'
+import { boardEditor } from './resize.ts'
+import { palette } from './palette.ts'
 import {
   createIcons,
   ChevronDown,
@@ -17,6 +20,9 @@ import {
   Search,
   Pipette,
   PanelLeftOpen,
+  SquareDashedMousePointer,
+  Repeat2,
+  Scaling,
   MousePointer2,
   Hand,
   RotateCw,
@@ -34,21 +40,25 @@ import {
 } from 'lucide'
 import {
   Grid,
+  SIZE,
+  boardSizes,
+  resizeBoard,
+  type BoardSize,
   categories,
   colors,
-  footprint,
-  parts,
+  library,
   partOf,
-  rotate,
   readProject,
   type Paint,
+  type Part,
   type Brick,
   type Project,
   type Category,
 } from './model.ts'
 import { cottage } from './cottage.ts'
 import { Studio } from './scene.ts'
-import { pick, snap } from './picking.ts'
+import { turnGroup, placeGroup, checkGroup } from './selection.ts'
+import { pick } from './picking.ts'
 
 const $ = <T extends HTMLElement = HTMLButtonElement>(id: string) => document.getElementById(id) as T
 const canvas = $<HTMLCanvasElement>('scene')
@@ -72,11 +82,12 @@ function load() {
   return cottage()
 }
 let project: Project = load()
-let grid = new Grid(project.bricks)
+let grid: Grid
 let paint: Paint = 'Red'
 let category: Category = 'Bricks'
-let selected: Brick | undefined
-let pending: Brick | undefined
+let selected: Brick[] = []
+let pending: Brick[] = []
+let repeat = false
 let tool = 'select'
 let nextId = project.bricks.length + 1
 const undo: Project[] = [],
@@ -98,81 +109,115 @@ function start() {
   }
 }
 const studio = start()
+const resizer = boardEditor(studio, (build) => commit(build))
 studio.onView = () => {
+  resizer.layout()
   $('cube').style.transform = 'rotateX(' + -studio.tilt + 'rad) rotateY(' + -studio.yaw + 'rad)'
   $('percent').textContent = Math.round(studio.zoom * 100) + '%'
 }
 studio.view()
 
-function renderModel() {
+function renderModel(reuseGeometry = false) {
   $('name').textContent = project.name
   $('count').textContent = project.bricks.length + ' brick' + (project.bricks.length === 1 ? '' : 's')
   $('undo').disabled = !undo.length
   $('redo').disabled = !redo.length
-  grid = new Grid(project.bricks)
+  studio.setGround(project.ground)
+  if (reuseGeometry) return
+  grid = new Grid(project.bricks, undefined, project.size, project.depth)
+  $('board-size').textContent = grid.size + ' × ' + grid.depth
   studio.sync(project.bricks, grid)
 }
 function refreshTool() {
-  for (const mode of ['select', 'paint', 'sample', 'pan', 'delete', 'duplicate', 'rotate']) {
-    pressed($(mode), mode === tool && !pending)
+  const inHand = pending.length > 0
+  for (const mode of ['select', 'multi', 'paint', 'sample', 'pan', 'delete', 'duplicate', 'rotate']) {
+    pressed($(mode), mode === tool && !inHand)
   }
-  canvas.style.cursor = pending
+  canvas.style.cursor = inHand
     ? 'crosshair'
     : tool === 'pan'
       ? 'grab'
       : tool === 'select'
         ? 'default'
         : 'crosshair'
-  $('placing').hidden = !pending
-  if (pending) $('placing').querySelector('span')!.textContent = partOf(pending).label + ' · Tap to place'
-  catalog.querySelectorAll('button').forEach((b) => pressed(b, b.dataset.key === pending?.key))
+  $('placing').hidden = !inHand && tool !== 'multi' && selected.length < 2
+  $('repeat').hidden = !inHand
+  pressed($('repeat'), repeat)
+  $('selection-info').textContent = inHand
+    ? (pending.length === 1 ? partOf(pending[0]).label : pending.length + ' bricks') +
+      ' · ' +
+      (repeat ? 'Repeat on' : 'Tap to place')
+    : selected.length
+      ? selected.length + ' selected'
+      : 'Tap bricks to select'
+  catalog
+    .querySelectorAll('button')
+    .forEach((b) => pressed(b, pending.length === 1 && b.dataset.key === pending[0].key))
   studio.mark(selected)
 }
 function choose(key: string) {
-  selected = undefined
-  pending = { id: nextId, key, x: 0, z: 0, y: 0, color: paint, turn: 0 }
+  selected = []
+  pending = [{ id: nextId, key, x: 0, z: 0, y: 0, color: paint, turn: 0 }]
   tool = 'select'
   document.body.classList.remove('drawer')
   refreshTool()
 }
-function showParts() {
+// Only draw visible library pages. Cache recently viewed thumbnails so
+// revisiting a tab doesn't allocate another WebGL drawing buffer.
+const thumbs = new Map<string, HTMLCanvasElement>()
+let stale = false
+function showParts(preserveScroll = false) {
+  if (mobile.matches && !document.body.classList.contains('drawer')) {
+    stale = true
+    return
+  }
+  stale = false
+  const top = preserveScroll ? catalog.scrollTop : 0
   const query = search.value
     .trim()
     .toLowerCase()
     .replace(/[×*]/g, 'x')
     .replace(/\s+/g, '')
     .replace(/(brick|plate|tile)s/, '$1')
-  const shown = parts.filter((p) => {
+  const shown = library.filter((p) => {
     if (!query) return p.category === category
     const family = p.category.toLowerCase().replace(/s$/, '')
     const label = p.label.toLowerCase().replace(' × ', 'x').replace(/\s+/g, '')
-    return (family + label).includes(query) || (family + p.w + 'x' + p.d).includes(query)
+    return [label, p.w + 'x' + p.d, p.d + 'x' + p.w, p.shape].some((term) => (family + term).includes(query))
   })
   catalog.replaceChildren()
-  catalog.scrollTop = 0
-  const outputs = shown.map((p) => {
+  const missing: Part[] = [],
+    outputs: HTMLCanvasElement[] = []
+  for (const p of shown) {
     const item = document.createElement('button')
     item.className = 'part'
     item.dataset.key = p.key
     item.title = p.category.replace(/s$/, '') + ' ' + p.label
-    pressed(item, p.key === pending?.key)
-    const thumb = document.createElement('canvas')
-    thumb.setAttribute('aria-hidden', 'true')
-    const label = query && p.category !== 'Special' ? item.title : p.label
+    pressed(item, pending.length === 1 && p.key === pending[0].key)
+    const key = paint + '/' + p.key
+    let thumb = thumbs.get(key)
+    if (!thumb) {
+      thumb = document.createElement('canvas')
+      thumb.setAttribute('aria-hidden', 'true')
+      outputs.push(thumb)
+      missing.push(p)
+    }
+    thumbs.delete(key)
+    thumbs.set(key, thumb)
+    const label = query && ['Bricks', 'Plates', 'Tiles'].includes(p.category) ? item.title : p.label
     item.append(thumb, label)
     catalog.append(item)
-    return thumb
-  })
+  }
   if (shown.length === 0) catalog.innerHTML = '<p class="empty">No matching parts</p>'
-  studio.thumbnails(shown, paint, outputs)
+  studio.thumbnails(missing, paint, outputs)
+  while (thumbs.size > 48) thumbs.delete(thumbs.keys().next().value!)
+  catalog.scrollTop = top
   document.querySelectorAll('.tabs button').forEach((b) => pressed(b, !query && b.textContent === category))
 }
 function showPalette() {
   $('mobile-color').style.setProperty('--swatch', colors[paint])
   $('color-name').textContent = paint
-  document
-    .querySelectorAll('.palette button')
-    .forEach((b) => pressed(b, b.getAttribute('aria-label') === paint))
+  selectBrickColor(paint)
 }
 for (const cat of categories) {
   const tab = document.createElement('button')
@@ -184,23 +229,14 @@ for (const cat of categories) {
   }
   document.querySelector('.tabs')!.append(tab)
 }
-for (const color of Object.keys(colors) as Paint[]) {
-  const dot = document.createElement('button')
-  dot.title = color
-  dot.setAttribute('aria-label', color)
-  dot.style.setProperty('--swatch', colors[color])
-  if (['White', 'Cloud', 'Lime', 'Yellow', 'Tan'].includes(color)) dot.style.setProperty('--check', '#334156')
-  dot.innerHTML = '<i data-lucide="check"></i>'
-  dot.onclick = () => {
-    paint = color
-    if (pending) pending.color = paint
-    showPalette()
-    showParts()
-    if (selected && tool === 'select') recolor(selected)
-    document.body.classList.remove('drawer')
-  }
-  document.querySelector('.palette')!.append(dot)
-}
+const selectBrickColor = palette($('brick-palette'), (color) => {
+  paint = color
+  for (const b of pending) b.color = paint
+  showPalette()
+  document.body.classList.remove('drawer')
+  showParts(true)
+  if (selected.length && (tool === 'select' || tool === 'multi')) recolor(selected)
+})
 createIcons({
   icons: {
     ChevronDown,
@@ -219,6 +255,9 @@ createIcons({
     Search,
     Pipette,
     PanelLeftOpen,
+    SquareDashedMousePointer,
+    Repeat2,
+    Scaling,
     MousePointer2,
     Hand,
     RotateCw,
@@ -235,7 +274,7 @@ createIcons({
     Check,
   },
 })
-search.oninput = showParts
+search.oninput = () => showParts()
 renderModel()
 studio.reset()
 showPalette()
@@ -251,28 +290,33 @@ function save() {
     notice('Storage full or unavailable. Export to keep this build.')
   }
 }
-function commit(after: Project, focus?: Brick, record = true) {
+function commit(after: Project, focus: Brick[] = [], record = true) {
   if (record) {
     undo.push(project)
     if (undo.length > 80) undo.shift()
     redo.length = 0
   }
+  // A ground recolor or rename leaves the grid, brick batches and shadow map intact.
+  const reuseGeometry =
+    project.bricks === after.bricks && project.size === after.size && project.depth === after.depth
   project = after
   selected = focus
-  pending = undefined
+  pending = []
   nextId = project.bricks.reduce((n, b) => Math.max(n, b.id + 1), 1)
-  renderModel()
+  renderModel(reuseGeometry)
   refreshTool()
   save()
 }
-function update(b: Brick) {
-  commit({ ...project, bricks: project.bricks.map((v) => (v.id === b.id ? b : v)) }, b)
+function update(list: Brick[]) {
+  const byId = new Map(list.map((b) => [b.id, b]))
+  commit({ ...project, bricks: project.bricks.map((b) => byId.get(b.id) ?? b) }, list)
 }
-function recolor(b: Brick) {
-  if (b.color !== paint) update({ ...b, color: paint })
+function recolor(list: Brick[]) {
+  if (list.some((b) => b.color !== paint)) update(list.map((b) => ({ ...b, color: paint })))
 }
-function remove(b: Brick) {
-  commit({ ...project, bricks: project.bricks.filter((v) => v.id !== b.id) })
+function remove(list: Brick[]) {
+  const ids = new Set(list.map((b) => b.id))
+  commit({ ...project, bricks: project.bricks.filter((b) => !ids.has(b.id)) })
 }
 function historyStep(back: boolean) {
   cancelGesture()
@@ -280,39 +324,42 @@ function historyStep(back: boolean) {
   if (!dest) return
   ;(back ? redo : undo).push(project)
   tool = 'select'
-  commit(dest, undefined, false)
+  commit(dest, [], false)
 }
 function clear() {
   cancelGesture()
   tool = 'select'
-  pending = selected = undefined
+  pending = []
+  selected = []
+  repeat = false
   refreshTool()
 }
-function rotateOne(b: Brick) {
-  const turned = rotate(b)
-  const error = new Grid(project.bricks, b.id).check(turned, true)
+function rotateSelection(list: Brick[]) {
+  const turned = turnGroup(list)
+  const remaining = new Grid(project.bricks, new Set(list.map((b) => b.id)), project.size, project.depth)
+  const error = checkGroup(turned, remaining)
   if (error) notice(error)
   else update(turned)
 }
-function duplicate(b: Brick) {
-  selected = undefined
-  pending = { ...b, id: nextId }
+function duplicate(list: Brick[]) {
+  selected = []
+  pending = list.map((b, i) => ({ ...b, id: nextId + i }))
   tool = 'select'
   refreshTool()
 }
 function activate(mode: string) {
-  if (mode === 'rotate' && pending) {
-    pending = rotate(pending)
+  if (mode === 'rotate' && pending.length) {
+    pending = turnGroup(pending)
     if (lastPos) preview(lastPos)
     return
   }
-  if (selected) {
+  if (selected.length) {
     if (mode === 'delete') {
       remove(selected)
       return
     }
     if (mode === 'rotate') {
-      rotateOne(selected)
+      rotateSelection(selected)
       return
     }
     if (mode === 'duplicate') {
@@ -320,14 +367,23 @@ function activate(mode: string) {
       return
     }
   }
+  if (mode === 'multi' && !pending.length) {
+    tool = 'multi'
+    refreshTool()
+    return
+  }
   clear()
   tool = mode
   refreshTool()
 }
-for (const id of ['select', 'rotate', 'pan', 'paint', 'sample', 'duplicate', 'delete']) {
+for (const id of ['select', 'multi', 'rotate', 'pan', 'paint', 'sample', 'duplicate', 'delete']) {
   $(id).onclick = () => activate(tool === id && id !== 'select' ? 'select' : id)
 }
-$('placing').onclick = clear
+$('cancel-tool').onclick = clear
+$('repeat').onclick = () => {
+  repeat = !repeat
+  refreshTool()
+}
 $('undo').onclick = () => historyStep(true)
 $('redo').onclick = () => historyStep(false)
 $('reset').onclick = () => studio.reset()
@@ -352,8 +408,13 @@ $('collapse').onclick = () => {
   document.body.classList.remove('drawer')
   if (!mobile.matches) document.body.classList.add('collapsed')
 }
-$('browse').onclick = $('mobile-color').onclick = () => document.body.classList.toggle('drawer')
-mobile.addEventListener('change', () => document.body.classList.remove('drawer', 'collapsed'))
+$('browse').onclick = $('mobile-color').onclick = () => {
+  if (document.body.classList.toggle('drawer') && stale) showParts()
+}
+mobile.addEventListener('change', () => {
+  document.body.classList.remove('drawer', 'collapsed')
+  if (!mobile.matches && stale) showParts()
+})
 
 // Pointer capture keeps a drag alive when it crosses the library boundary.
 type Point = { x: number; z: number }
@@ -368,7 +429,7 @@ type Gesture = {
 }
 let gesture: Gesture | undefined
 let lastPos: Point | undefined
-let moving: Brick | undefined
+let moving: Brick[] = []
 const point = (e: PointerEvent) => ({ x: e.clientX, z: e.clientY })
 const hitAt = (p: Point) => pick(studio.ray(p.x, p.z), grid)
 function overBoard(p: Point) {
@@ -376,8 +437,8 @@ function overBoard(p: Point) {
 }
 function preview(p: Point) {
   lastPos = p
-  const template = moving ?? pending
-  if (!template || !overBoard(p)) {
+  const template = moving.length ? moving : pending
+  if (!template.length || !overBoard(p)) {
     studio.mark(selected)
     return
   }
@@ -386,17 +447,18 @@ function preview(p: Point) {
     studio.mark()
     return
   }
-  const b = snap(template, hit, grid)
-  const error = grid.check(b)
+  const b = placeGroup(template, hit, grid)
+  const error = checkGroup(b, grid)
   studio.mark(b, true, !error)
   return { b, error }
 }
 function cancelGesture() {
   gesture = undefined
   lastPos = undefined
-  if (moving) {
-    selected = project.bricks.find((b) => b.id === moving?.id)
-    moving = undefined
+  if (moving.length) {
+    const ids = new Set(moving.map((b) => b.id))
+    selected = project.bricks.filter((b) => ids.has(b.id))
+    moving = []
     renderModel()
   }
   refreshTool()
@@ -405,21 +467,27 @@ function drop(p: Point, repeat: boolean) {
   const spot = preview(p)
   if (!spot || spot.error) {
     if (spot?.error) notice(spot.error)
-    if (moving) cancelGesture()
+    if (moving.length) cancelGesture()
     else studio.mark()
     return
   }
-  if (moving) {
-    moving = undefined
+  if (moving.length) {
+    moving = []
     update(spot.b)
   } else {
-    commit({ ...project, bricks: [...project.bricks, spot.b] }, spot.b)
+    commit({ ...project, bricks: [...project.bricks, ...spot.b] }, spot.b)
     if (repeat) duplicate(spot.b)
   }
 }
-function act(b?: Brick) {
+function act(b?: Brick, additive = false) {
   if (!b) {
-    selected = undefined
+    selected = []
+    refreshTool()
+    return
+  }
+  if (tool === 'multi' || additive) {
+    tool = 'multi'
+    selected = selected.some((v) => v.id === b.id) ? selected.filter((v) => v.id !== b.id) : [...selected, b]
     refreshTool()
     return
   }
@@ -431,19 +499,19 @@ function act(b?: Brick) {
       showParts()
       return
     case 'paint':
-      recolor(b)
+      recolor([b])
       return
     case 'delete':
-      remove(b)
+      remove([b])
       return
     case 'duplicate':
-      duplicate(b)
+      duplicate([b])
       return
     case 'rotate':
-      rotateOne(b)
+      rotateSelection([b])
       return
   }
-  selected = b
+  selected = [b]
   refreshTool()
 }
 catalog.addEventListener('pointerdown', (e) => {
@@ -468,6 +536,7 @@ function pair() {
 }
 canvas.oncontextmenu = (e) => e.preventDefault()
 canvas.onpointerdown = (e) => {
+  if (resizer.active) return
   if (document.body.classList.contains('drawer')) {
     document.body.classList.remove('drawer')
     return
@@ -485,13 +554,13 @@ canvas.onpointerdown = (e) => {
   }
   const brick = hitAt(start)?.brick
   const mode =
-    (e.shiftKey && !pending) || e.button === 1 || tool === 'pan'
+    (e.shiftKey && !pending.length) || e.button === 1 || tool === 'pan'
       ? 'pan'
       : e.button === 2
         ? 'camera'
-        : pending
+        : pending.length
           ? 'place'
-          : tool !== 'select'
+          : tool !== 'select' && tool !== 'multi'
             ? 'action'
             : brick
               ? 'brick'
@@ -505,18 +574,19 @@ function orbit(dx: number, dy: number) {
   studio.view()
 }
 window.addEventListener('pointermove', (e) => {
+  if (resizer.active) return
   const p = point(e)
   if (fingers.has(e.pointerId)) fingers.set(e.pointerId, p)
   if (pinch && fingers.size > 1) {
     const now = pair()
-    if (pinch.distance > 0) studio.magnify(now.distance / pinch.distance)
+    if (pinch.distance > 0) studio.magnify(now.distance / pinch.distance, pinch.center)
     studio.pan(now.center.x - pinch.center.x, now.center.z - pinch.center.z)
     pinch = now
     return
   }
   if (!gesture) {
-    if (pending && e.pointerType !== 'touch') preview(p)
-    else if (e.target === canvas && tool === 'select')
+    if (pending.length && e.pointerType !== 'touch') preview(p)
+    else if (e.target === canvas && (tool === 'select' || tool === 'multi'))
       canvas.style.cursor = hitAt(p)?.brick ? 'grab' : 'default'
     return
   }
@@ -530,10 +600,11 @@ window.addEventListener('pointermove', (e) => {
   g.moved = true
   if (g.mode === 'brick' && g.brick) {
     g.mode = 'move'
-    moving = g.brick
-    selected = undefined
-    grid = new Grid(project.bricks, moving.id)
-    studio.sync(project.bricks, grid, moving.id)
+    moving = selected.some((b) => b.id === g.brick!.id) ? selected : [g.brick]
+    selected = []
+    const ids = new Set(moving.map((b) => b.id))
+    grid = new Grid(project.bricks, ids, project.size, project.depth)
+    studio.sync(project.bricks, grid, ids)
   }
   const dx = p.x - g.prev.x,
     dy = p.z - g.prev.z
@@ -557,10 +628,10 @@ window.addEventListener('pointerup', (e) => {
     return
   }
   if (g.mode === 'place' || g.mode === 'move' || g.mode === 'library') {
-    if (overBoard(p)) drop(p, e.shiftKey)
+    if (overBoard(p)) drop(p, e.shiftKey || repeat)
     else if (g.mode === 'move') cancelGesture()
     else clear()
-  } else if (!g.moved && g.mode !== 'pan' && e.button === 0) act(g.brick)
+  } else if (!g.moved && e.button === 0 && (g.mode !== 'pan' || e.shiftKey)) act(g.brick, e.shiftKey)
 })
 window.addEventListener('pointercancel', (e) => {
   release(e)
@@ -575,8 +646,12 @@ canvas.addEventListener(
   'wheel',
   (e) => {
     e.preventDefault()
-    studio.magnify(Math.exp(-Math.max(-180, Math.min(180, e.deltaY)) * 0.0014))
-    if (pending || moving) preview({ x: e.clientX, z: e.clientY })
+    if (resizer.active) return
+    studio.magnify(Math.exp(-Math.max(-180, Math.min(180, e.deltaY)) * 0.0014), {
+      x: e.clientX,
+      z: e.clientY,
+    })
+    if (pending.length || moving.length) preview({ x: e.clientX, z: e.clientY })
   },
   { passive: false },
 )
@@ -606,9 +681,28 @@ document.addEventListener('click', (e) => {
 })
 const input = $<HTMLInputElement>('title-input')
 let replacement: Project | undefined
-function promptBuild(title: string, action: string, next?: Project) {
+
+let dimension: BoardSize = SIZE
+function showSize(size: BoardSize) {
+  dimension = size
+  $('size-note').textContent = size * size + ' studs'
+  $('sizes')
+    .querySelectorAll('button')
+    .forEach((button) => pressed(button, Number(button.dataset.size) === size))
+}
+for (const size of boardSizes) {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.dataset.size = String(size)
+  button.textContent = size + ' × ' + size
+  button.onclick = () => showSize(size)
+  $('sizes').querySelector('div')!.append(button)
+}
+function promptBuild(title: string, action: string, next?: Project, mode?: 'new') {
   clear()
   replacement = next
+  $('sizes').hidden = $('size-note').hidden = !mode
+  showSize(mode === 'new' ? SIZE : grid.size)
   $('guide').hidden = true
   $('edit').hidden = false
   $('dialog-title').textContent = title
@@ -618,7 +712,15 @@ function promptBuild(title: string, action: string, next?: Project) {
   dialog.showModal()
   input.select()
 }
-$('new').onclick = () => promptBuild('New build', 'Create build', { name: 'Untitled build', bricks: [] })
+$('new').onclick = () =>
+  promptBuild('New build', 'Create build', { name: 'Untitled build', bricks: [] }, 'new')
+function resizeMode() {
+  closeMenus()
+  clear()
+  document.body.classList.remove('drawer')
+  resizer.start(project)
+}
+$('resize').onclick = $('board').onclick = resizeMode
 $('example').onclick = () => promptBuild('Load example', 'Load cottage', cottage())
 $('rename').onclick = () => promptBuild('Rename build', 'Save name')
 $('open').onclick = () => $('file').click()
@@ -647,7 +749,8 @@ $('edit').onsubmit = (e) => {
     input.focus()
     return
   }
-  commit({ ...(replacement ?? project), name: input.value.trim() })
+  const source = !$('sizes').hidden ? resizeBoard(replacement!, dimension)! : (replacement ?? project)
+  commit({ ...source, name: input.value.trim() })
   if (replacement) studio.reset()
   dialog.close()
 }
@@ -670,6 +773,14 @@ $('png').onclick = () => {
 
 window.addEventListener('keydown', (e) => {
   if (dialog.open) return
+  if (resizer.active) {
+    if (e.key === 'Escape') resizer.finish(false)
+    if (e.key === 'Enter' && (e.target as HTMLElement).matches?.('.handle')) {
+      e.preventDefault()
+      resizer.finish(true)
+    }
+    return
+  }
   if (e.key === 'Escape') {
     closeMenus()
     document.body.classList.remove('drawer')
@@ -686,8 +797,8 @@ window.addEventListener('keydown', (e) => {
     }
     return
   }
-  if (k === 'r' && moving) {
-    moving = rotate(moving)
+  if (k === 'r' && moving.length) {
+    moving = turnGroup(moving)
     if (lastPos) preview(lastPos)
     return
   }
@@ -696,20 +807,23 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault()
     document.body.classList.remove('collapsed')
     if (mobile.matches) document.body.classList.add('drawer')
+    if (stale) showParts()
     search.focus()
     return
   }
   if (k === '?') $('help').click()
+  if (k === 'g' && !gesture) resizeMode()
   if (k === 'f') studio.reset()
   if (k === 'backspace' || k === 'delete') {
     e.preventDefault()
-    if (selected) remove(selected)
+    if (selected.length) remove(selected)
     else clear()
   }
   if (k === '+' || k === '=') $('in').click()
   if (k === '-') $('out').click()
   const shortcuts: Record<string, string> = {
     v: 'select',
+    m: 'multi',
     r: 'rotate',
     b: 'paint',
     h: 'pan',

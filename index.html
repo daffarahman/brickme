@@ -23,6 +23,7 @@
         </button>
         <div id="files" class="menu floating" hidden>
           <button id="new"><i data-lucide="file-plus-2"></i>New build</button>
+          <button id="resize"><i data-lucide="scaling"></i>Baseplate size &amp; color</button>
           <button id="rename"><i data-lucide="pencil"></i>Rename build</button>
           <button id="open"><i data-lucide="folder-open"></i>Open build</button>
           <hr />
@@ -85,10 +86,40 @@
               <i data-lucide="pipette"></i>
             </button>
           </div>
-          <div class="palette"></div>
+          <div id="brick-palette" class="palette"></div>
         </div>
       </aside>
       <section id="workspace" aria-label="Build area" data-enter>
+        <div id="board-editor" role="region" aria-label="Baseplate size and color" hidden>
+          <div class="resize-bar floating">
+            <i data-lucide="scaling"></i>
+            <strong id="dimensions" aria-live="polite"></strong>
+            <button
+              id="ground-color"
+              aria-label="Ground color"
+              aria-expanded="false"
+              aria-controls="ground-picker"
+              title="Ground color"
+            >
+              <span class="ground-chip"></span><span>Ground color</span><i data-lucide="chevron-down"></i>
+            </button>
+            <div id="ground-picker" class="floating" role="group" aria-label="Choose ground color" hidden>
+              <div class="ground-title">
+                <strong id="ground-name"></strong>
+                <button id="ground-reset"><span class="ground-chip"></span>Default green</button>
+              </div>
+              <div id="ground-palette" class="palette"></div>
+            </div>
+            <span class="divider"></span>
+            <button id="cancel-board">Cancel</button>
+            <button id="apply-board" class="primary"><i data-lucide="check"></i>Apply</button>
+          </div>
+          <div id="board-outline"><div id="board-handles"></div></div>
+          <div class="resize-bottom">
+            <span id="resize-hint"></span>
+            <div id="resize-presets" class="floating"></div>
+          </div>
+        </div>
         <canvas
           id="scene"
           tabindex="0"
@@ -103,6 +134,9 @@
         <div class="tools floating" role="toolbar" aria-label="Building tools">
           <button id="select" data-tip="Select & move  V" aria-label="Select and move" aria-pressed="true">
             <i data-lucide="mouse-pointer-2"></i>
+          </button>
+          <button id="multi" data-tip="Select multiple  M" aria-label="Select multiple" aria-pressed="false">
+            <i data-lucide="square-dashed-mouse-pointer"></i>
           </button>
           <button id="pan" data-tip="Pan  H" aria-label="Pan" aria-pressed="false">
             <i data-lucide="hand"></i>
@@ -132,8 +166,11 @@
           </div>
         </div>
         <div class="stats">
-          <i data-lucide="box"></i><span id="count">0 bricks</span><span class="divider"></span
-          ><i data-lucide="grid-3x3"></i><span>24 × 24</span>
+          <i data-lucide="box"></i><span id="count">0 bricks</span><span class="divider"></span>
+          <button id="board" title="Baseplate size and color (G)" aria-label="Baseplate size and color">
+            <i data-lucide="grid-3x3"></i><span id="board-size">24 × 24</span
+            ><i data-lucide="chevron-down"></i>
+          </button>
         </div>
         <div class="camera">
           <div class="zoom floating">
@@ -146,7 +183,15 @@
           </button>
         </div>
         <div id="notice" role="status"></div>
-        <button id="placing" hidden><span></span><i data-lucide="x"></i></button>
+        <div id="placing" class="floating" hidden>
+          <span id="selection-info" role="status"></span>
+          <button id="repeat" aria-label="Repeat placement" title="Repeat placement" aria-pressed="false">
+            <i data-lucide="repeat-2"></i>Repeat
+          </button>
+          <button id="cancel-tool" title="Cancel (Esc)" aria-label="Cancel tool">
+            <i data-lucide="x"></i>
+          </button>
+        </div>
       </section>
       <div class="mobile-parts">
         <button id="browse"><i data-lucide="blocks"></i>Parts</button
@@ -172,8 +217,10 @@
           <dd>Scroll or pinch</dd>
           <dt>Move</dt>
           <dd>Drag a brick</dd>
+          <dt>Multi-select</dt>
+          <dd>M, then tap bricks or Shift-click</dd>
           <dt>Place copies</dt>
-          <dd>Hold Shift while placing</dd>
+          <dd>Tap Repeat or hold Shift</dd>
           <dt>Rotate</dt>
           <dd>R</dd>
           <dt>Duplicate</dt>
@@ -184,6 +231,8 @@
           <dd>B / I</dd>
           <dt>Reset view</dt>
           <dd>F</dd>
+          <dt>Edit baseplate</dt>
+          <dd>G, then drag edges or pick a ground color</dd>
           <dt>Cancel tool</dt>
           <dd>Esc</dd>
         </dl>
@@ -193,7 +242,14 @@
         </p>
       </div>
       <form id="edit">
-        <label>Build name<input id="title-input" required maxlength="50" autocomplete="off" /></label>
+        <label id="build-label"
+          >Build name<input id="title-input" required maxlength="50" autocomplete="off"
+        /></label>
+        <fieldset id="sizes" hidden>
+          <legend>Baseplate size</legend>
+          <div></div>
+        </fieldset>
+        <p id="size-note" role="status" hidden></p>
         <p id="replace-note">This replaces the current build. You can undo it.</p>
         <button class="primary" id="confirm">Create build</button>
       </form>

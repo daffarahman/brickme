@@ -324,31 +324,25 @@ kbd {
   padding: 2px;
 }
 .tabs {
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
   border-bottom: 1px solid var(--edge);
   margin: 0 calc(-1 * var(--pad));
-  padding: 0 var(--pad);
+  padding: 5px var(--pad) 12px;
 }
 .tabs button {
-  font-size: 13.5px;
+  font-size: 13px;
   letter-spacing: -0.25px;
   color: #677287;
   position: relative;
-  height: 46px;
-  border-radius: 0;
+  height: 33px;
+  border-radius: 7px;
 }
 .tabs button[aria-pressed='true'] {
   color: var(--blue);
+  background: #e8f1ff;
   font-weight: 650;
-}
-.tabs button[aria-pressed='true']:after {
-  content: '';
-  position: absolute;
-  bottom: -1px;
-  width: 100%;
-  height: 2.5px;
-  background: var(--blue);
-  border-radius: 2px;
 }
 .catalog {
   display: grid;
@@ -584,6 +578,16 @@ kbd {
 .stats svg {
   width: 17px;
 }
+#board {
+  pointer-events: auto;
+  height: 36px;
+  padding: 0 5px;
+  margin: -7px 0;
+  gap: 7px;
+}
+#board svg:last-child {
+  width: 14px;
+}
 .stats .divider {
   background: #cbd3df;
   height: 16px;
@@ -649,10 +653,68 @@ body.collapsed aside,
   opacity: 1;
 }
 #placing {
-  background: #e5f0ff;
-  color: #135acb;
-  border: 1px solid #b3cff8;
-  gap: 11px;
+  display: flex;
+  align-items: center;
+  background: white;
+  color: #324156;
+  padding: 4px 5px 4px 14px;
+  gap: 7px;
+  white-space: nowrap;
+  bottom: 21px;
+}
+#placing button {
+  height: 34px;
+  min-width: 34px;
+  font-size: 12px;
+  gap: 5px;
+}
+#repeat {
+  padding: 0 9px;
+}
+#repeat[aria-pressed='true'] {
+  background: #e4efff;
+  color: var(--blue);
+}
+#notice.show {
+  bottom: 78px;
+}
+#sizes {
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+#sizes legend {
+  padding: 0;
+  margin-bottom: 9px;
+  font-size: 14px;
+}
+#sizes > div {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+#sizes button {
+  border: 1px solid var(--edge);
+  height: 46px;
+  font-size: 14px;
+  letter-spacing: -0.3px;
+}
+#sizes button[aria-pressed='true'] {
+  border-color: #1769eb;
+  background: #edf5ff;
+  color: #1452b9;
+}
+#confirm:disabled {
+  background: #edf1f6;
+  color: #6b7788;
+}
+@media (max-width: 1060px) {
+  #placing {
+    bottom: 77px;
+  }
+  #notice.show {
+    bottom: 130px;
+  }
 }
 #placing svg {
   width: 16px;
@@ -724,9 +786,9 @@ dt {
     background: #0758dc;
     transform: translateY(-1px);
   }
-  .tabs button:hover {
+  .tabs button[aria-pressed='false']:hover {
     color: var(--blue);
-    background: none;
+    background: #f4f7fb;
   }
   .palette button:hover {
     transform: scale(1.08);
@@ -790,7 +852,7 @@ dt {
     margin-bottom: 1px;
   }
   .tabs button {
-    height: 42px;
+    height: 30px;
   }
   .part {
     height: 95px;
@@ -933,8 +995,18 @@ dt {
     padding: 4px;
   }
   .tools button {
-    width: 44px;
+    width: min(12vw, 44px);
     height: 44px;
+  }
+  .tabs button {
+    height: 38px;
+  }
+  #placing button {
+    height: 40px;
+  }
+  #notice {
+    min-width: 0;
+    width: max-content;
   }
   .camera {
     right: 12px;
