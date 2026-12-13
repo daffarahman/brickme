@@ -69,6 +69,9 @@
         <div class="library-head">
           <div class="side-title">
             <h2>Parts</h2>
+            <button id="custom-size" aria-haspopup="dialog" aria-controls="custom-dialog">
+              <i data-lucide="ruler"></i>Custom size
+            </button>
             <button id="collapse" title="Hide parts" aria-label="Hide parts">
               <i data-lucide="panel-left-close"></i>
             </button>
@@ -103,6 +106,7 @@
           tabindex="0"
           aria-label="3D workspace. Drag a part here or choose a part and tap to place. Press question mark for controls."
         ></canvas>
+        <div id="selection-box" aria-hidden="true" hidden></div>
         <div id="unsupported" class="floating" hidden>
           Brickme needs WebGL 2. Enable hardware acceleration or open this page in another browser.
         </div>
@@ -113,7 +117,12 @@
           <button id="select" data-tip="Select & move  V" aria-label="Select and move" aria-pressed="true">
             <i data-lucide="mouse-pointer-2"></i>
           </button>
-          <button id="multi" data-tip="Select multiple  M" aria-label="Select multiple" aria-pressed="false">
+          <button
+            id="multi"
+            data-tip="Click or box select  M"
+            aria-label="Select multiple"
+            aria-pressed="false"
+          >
             <i data-lucide="square-dashed-mouse-pointer"></i>
           </button>
           <button id="pan" data-tip="Pan  H" aria-label="Pan" aria-pressed="false">
@@ -185,6 +194,33 @@
         ><button id="mobile-color" aria-label="Choose color"><span></span>Color</button>
       </div>
     </main>
+    <dialog id="custom-dialog" aria-labelledby="custom-title">
+      <div class="side-title">
+        <h2 id="custom-title">Custom size</h2>
+        <button id="close-custom" aria-label="Close"><i data-lucide="x"></i></button>
+      </div>
+      <form id="custom-form" novalidate>
+        <div id="custom-types" role="group" aria-label="Part type">
+          <button type="button" data-type="Bricks">Brick</button>
+          <button type="button" data-type="Plates">Plate</button>
+          <button type="button" data-type="Tiles">Tile</button>
+        </div>
+        <canvas id="custom-preview" width="704" height="352" aria-label="Part preview"></canvas>
+        <div class="dimensions">
+          <label
+            >Width <span>studs</span><input id="part-width" type="number" inputmode="numeric" required
+          /></label>
+          <label
+            >Length <span>studs</span><input id="part-length" type="number" inputmode="numeric" required
+          /></label>
+          <label
+            >Height <span>plates</span><input id="part-height" type="number" inputmode="numeric" required
+          /></label>
+        </div>
+        <p id="size-hint" role="status"></p>
+        <button class="primary" id="use-custom" type="submit">Use brick</button>
+      </form>
+    </dialog>
     <dialog id="dialog">
       <div class="side-title">
         <h2 id="dialog-title"></h2>
@@ -197,15 +233,19 @@
           movable bases.
         </p>
         <p>
-          Select several bricks and choose <strong>Group</strong> to keep them together.
-          <strong>Set aside</strong> moves a selection to this build’s shelf. Pick it up from the shelf and
-          tap to place it back.
+          Choose <strong>Custom size</strong> in Parts to make a brick, plate or tile. Three plates equal one
+          standard brick in height.
+        </p>
+        <p>
+          Press <strong>M</strong> and drag a box to select visible pieces. Choose <strong>Group</strong> to
+          keep them together. <strong>Set aside</strong> moves a selection to this build’s shelf. Pick it up
+          from the shelf and tap to place it back.
         </p>
         <dl>
           <dt>Orbit</dt>
           <dd>Drag empty space or right-drag</dd>
           <dt>Pan</dt>
-          <dd>Shift-drag or use two fingers</dd>
+          <dd>Middle-drag or use two fingers</dd>
           <dt>Zoom</dt>
           <dd>Scroll or pinch</dd>
           <dt>Move</dt>
@@ -213,7 +253,9 @@
           <dt>Select connected</dt>
           <dd>Double-click or double-tap a brick</dd>
           <dt>Multi-select</dt>
-          <dd>M, then tap bricks or Shift-click</dd>
+          <dd>M, then tap or drag a box</dd>
+          <dt>Box select</dt>
+          <dd>Shift adds, Ctrl or Cmd removes</dd>
           <dt>Select all</dt>
           <dd>Ctrl / Cmd + A</dd>
           <dt>Group</dt>

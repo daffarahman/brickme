@@ -19,7 +19,19 @@ Open the local address printed by Vite in a WebGL 2 browser. Run `npm run build`
 - The outlined grid follows the lowest part and grows or shrinks with the model. Each dot marks a stud center. You can place pieces beyond the visible edge. Press **G** or click **Grid** to hide or show the guide. For a movable base, look under **Plates** or search for “baseplate” to find the 8 × 8, 16 × 16 and 24 × 24 plates.
 - Rotate with **R**. Toggle **Repeat** or hold **Shift** while placing copies. A red preview means the parts overlap or there is no stud to connect them. Drag a placed brick to move it. Invalid moves leave it in place.
 - Use **D** to duplicate, **Delete** to remove, **B** to paint, **I** to sample a color and **Esc** to cancel. Choose a swatch to recolor a selection.
-- Right-drag orbits over the model. The hand tool, Shift-drag or two fingers pan. Scroll or pinch to zoom. Press **F** to frame the whole build.
+- Right-drag to orbit over the model. Use the hand tool, middle-drag or two fingers to pan. Shift-drag also pans outside multi-select when your hands are empty. Scroll or pinch to zoom. Press **F** to frame the whole build.
+
+## Make a custom part
+
+Open **Parts → Custom size** and choose **Brick**, **Plate** or **Tile**. Enter whole numbers from 1 to 64 for each dimension. Width and length are in studs. Height is in plates, so a height of 3 makes a standard brick. Bricks and plates have studs on top. Tiles are smooth.
+
+Check the preview in your current color, choose **Use brick**, **Use plate** or **Use tile**, then tap to place. Custom sizes appear first in their category with a ruler icon while the build or its shelf contains them. Search by dimensions such as `7x3x5` to reuse one. Saved builds and exported JSON files include their custom sizes.
+
+## Select visible pieces
+
+Press **M** or choose **Select multiple**. Tap individual pieces or drag a box from empty space or an unselected piece. The box selects pieces with any visible surface inside it. Fully hidden pieces stay unselected. An existing group acts as one object when any member is visible inside the box.
+
+A new box replaces the selection. Hold **Shift** while dragging to add pieces or **Ctrl/Cmd** to remove them. Press **Esc** to cancel a box. Drag a selected piece to move the selection. Right-drag to orbit while staying in multi-select.
 
 ## Build a train in sections
 
@@ -33,12 +45,13 @@ Earlier JSON files and browser saves retain their bricks, colors and positions. 
 
 ## How the builder works
 
-1. **Define parts once.** The library in [model.ts](src/model.ts) offers 95 designs in 21 colors with no inventory counter. The six groups are Bricks, Plates, Tiles, Slopes, Round and Modified. Retired pieces such as windows, grille slopes, grille bricks and channel bricks still load from files. Each instance stores a design key, integer x/z coordinates, a plate level, a quarter-turn rotation, a color, an id and an optional group number.
+1. **Define parts once.** The library in [model.ts](src/model.ts) offers 95 standard designs in 21 colors with no inventory counter. The six groups are Bricks, Plates, Tiles, Slopes, Round and Modified. Retired pieces such as windows, grille slopes, grille bricks and channel bricks still load from files. Each instance stores a design key, integer x/z coordinates, a plate level, a quarter-turn rotation, a color, an id and an optional group number. Custom keys include all three dimensions.
 2. **Snap in model space.** A stud pitch is one unit and a plate is 0.4 units high. [picking.ts](src/picking.ts) traverses occupied cells in the direction of the camera ray. A miss uses the guide level. The sparse grid accepts signed coordinates so a section can extend beneath the starting piece. The editor checks collisions and stud contact for single pieces and rigid groups.
 3. **Check individual studs.** A local grid distinguishes studs, smooth areas and openings on modified parts. An open frame can surround other pieces. Turning the frame also turns its grid. [selection.ts](src/selection.ts) preserves relative positions when moving or turning a group.
 4. **Cache the geometry.** [geometry.ts](src/geometry.ts) merges a beveled body and stud profiles into a single indexed geometry per design. Colors are per instance. Covered plates reuse tile geometry where available. Other covered designs share a studless variant. The renderer skips fully enclosed solid bricks. Lifting pieces exposes the bricks and studs below.
 5. **Render on change.** [scene.ts](src/scene.ts) uses [Three.js InstancedMesh](https://threejs.org/docs/pages/InstancedMesh.html) to draw copies of each visible shape together. One WebGL context serves both the workspace and the cached thumbnails. The parts drawer on phones loads thumbnails when opened. Camera and edit events request frames. The shadow map refreshes on model changes. Coarse pointers use a lower shadow resolution and capped drawing-buffer density.
 6. **Draw the grid.** [workplane.ts](src/workplane.ts) fits a flat rectangle around the active pieces and expands it to include placement previews. The shader draws the lines and dots on a single quad. Shelf thumbnails use the same geometry and WebGL context as the parts library.
+7. **Select visible surfaces.** When a box drag ends, [boxSelection.ts](src/boxSelection.ts) renders the rectangle offscreen with a unique color per brick. Depth testing keeps only the closest surface at each pixel. The guide, previews and selection outlines are excluded.
 
 ## Measurements and tests
 

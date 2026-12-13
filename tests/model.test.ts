@@ -1,6 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Grid, type Brick, parts, footprint, rotate, readProject, PLATE } from '../src/model.ts'
+import {
+  Grid,
+  type Brick,
+  parts,
+  footprint,
+  rotate,
+  readProject,
+  PLATE,
+  customPart,
+  partOf,
+} from '../src/model.ts'
 import { geometry, visiblePart } from '../src/geometry.ts'
 import { pick, snap } from '../src/picking.ts'
 import { Vector3, Ray } from 'three'
@@ -8,6 +18,44 @@ import { Vector3, Ray } from 'three'
 function make(key: string, x = 0, z = 0, y = 0, id = 1): Brick {
   return { id, key, x, z, y, turn: 0, color: 'Blue' }
 }
+test('custom sizes rotate, stack and reload with the correct stud surfaces', () => {
+  const build = {
+    name: 'Custom',
+    bricks: [make('B9x5x7', -5, -2, -7), make('P9x5x2', -5, -2, 0, 2), make('T9x5x4', -5, -2, 2, 3)],
+  }
+  const restored = readProject(JSON.stringify(build))
+  assert.deepEqual(restored, build)
+  const [base, plate, tile] = restored.bricks
+  assert.deepEqual(footprint(rotate(base)), { w: 5, d: 9, h: 7 })
+  assert.equal(partOf(plate).category, 'Plates')
+  assert.equal(partOf(tile).studs, false)
+  const grid = new Grid([base])
+  assert.equal(grid.check(plate), null)
+  grid.insert(plate)
+  assert.equal(grid.check(tile), null)
+  grid.insert(tile)
+  assert.equal(grid.check(make('B1x1', 0, 0, 6)), 'Needs a stud to connect')
+  assert.equal(grid.check(make('B1x1', 0, 0, 5)), 'Space occupied')
+  assert.equal(visiblePart(plate, grid).studs, false)
+  assert.equal(visiblePart(plate, grid).h, 2)
+  for (const b of restored.bricks) assert.ok(Number.isFinite(geometry(partOf(b)).boundingSphere?.radius))
+})
+test('custom dimensions are positive whole numbers and bounded in the editor and imports', () => {
+  for (const value of [0, -1, 1.5, NaN, Infinity, 65]) {
+    assert.throws(() => customPart('Tiles', 4, value, 1))
+  }
+  for (const key of ['X2x2x2', 'B1x0x2', 'T01x2x2', 'P4x2x2.5', 'T4x2x65', 'B1000x1x1', 'B2x4x3-foo']) {
+    assert.throws(() =>
+      readProject(
+        JSON.stringify({ name: 'Invalid', bricks: [], shelf: [{ name: 'Part', bricks: [make(key)] }] }),
+      ),
+    )
+  }
+  const large = customPart('Bricks', 64, 64, 64)
+  const grid = new Grid([make(large.key)])
+  assert.equal(grid.get(63, 63, 63)?.key, large.key)
+  assert.equal(grid.get(0, 0, 64), undefined)
+})
 test('large plates are regular pieces that can support a stack', () => {
   const project = {
     name: 'Stack',

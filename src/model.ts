@@ -1,6 +1,9 @@
 export const PLATE = 0.4
 export const categories = ['Bricks', 'Plates', 'Tiles', 'Slopes', 'Round', 'Modified'] as const
 export type Category = (typeof categories)[number]
+export const rectangular = ['Bricks', 'Plates', 'Tiles'] as const
+export type Rectangular = (typeof rectangular)[number]
+export const maxDimension = 64
 
 export const colors = {
   Red: '#ef3231',
@@ -56,6 +59,7 @@ export interface Part {
   h: number
   shape: Shape
   studs: boolean
+  custom?: true
   layout?: string[]
 }
 export const parts: Part[] = []
@@ -78,7 +82,7 @@ const sizes = [
   [6, 6],
   [8, 4],
 ]
-for (const category of categories.slice(0, 3)) {
+for (const category of rectangular) {
   for (const [w, d] of sizes) {
     const h = category === 'Bricks' ? 3 : 1
     parts.push({
@@ -180,7 +184,45 @@ special('flower', 'Flower', 1, 1, 2, 'flower', false)
 special('fence', 'Fence', 4, 1, 6, 'fence')
 export const catalog = new Map(parts.map((p) => [p.key, p]))
 export const library = parts.filter((p) => p.category !== 'Legacy')
-export const partOf = (b: Pick<Brick, 'key'>) => catalog.get(b.key)!
+
+// Width and length follow the model's x and z axes. Height is in plates.
+// Keep dimensions in the key so a saved brick is independent of the library
+// in the browser that opens the file.
+export function customPart(
+  category: Rectangular,
+  w: number,
+  d: number,
+  h: number,
+): Part & { category: Rectangular } {
+  if (
+    !rectangular.includes(category) ||
+    ![w, d, h].every((n) => Number.isInteger(n) && n >= 1 && n <= maxDimension)
+  )
+    throw Error('Invalid custom dimensions')
+  return {
+    key: category[0] + w + 'x' + d + 'x' + h,
+    label: [w, d, h].join(' × '),
+    category,
+    w,
+    d,
+    h,
+    shape: 'box',
+    studs: category !== 'Tiles',
+    custom: true,
+  }
+}
+function resolvePart(key: string) {
+  if (typeof key !== 'string') return
+  const part = catalog.get(key)
+  if (part) return part
+  const match = /^([BPT])([1-9]\d?)x([1-9]\d?)x([1-9]\d?)$/.exec(key)
+  if (!match) return
+  const family = rectangular.find((c) => c[0] === match[1])!
+  const custom = customPart(family, Number(match[2]), Number(match[3]), Number(match[4]))
+  catalog.set(key, custom)
+  return custom
+}
+export const partOf = (b: Pick<Brick, 'key'>) => resolvePart(b.key)!
 export interface Brick {
   id: number
   group?: number
@@ -303,7 +345,7 @@ function readAssembly(data: Assembly): Assembly {
       (group !== undefined && (!Number.isSafeInteger(group) || group < 1)) ||
       turn < 0 ||
       turn > 3 ||
-      !catalog.has(key) ||
+      !resolvePart(key) ||
       typeof color !== 'string' ||
       !Object.hasOwn(colors, color)
     )

@@ -1,6 +1,7 @@
 import * as T from 'three'
-import { enclosed, geometry, visiblePart } from './geometry.ts'
+import { enclosed, geometry, stud, visiblePart } from './geometry.ts'
 import { guideFrame } from './workplane.ts'
+import { BoxSelection, type ScreenBox } from './boxSelection.ts'
 import { Grid, PLATE, stride, colors, footprint, partOf, type Brick, type Part, type Paint } from './model.ts'
 
 const rad = Math.PI / 180
@@ -161,6 +162,7 @@ export class Studio {
     new T.LineBasicMaterial({ color: 0x176eff, depthTest: false, transparent: true, opacity: 0.94 }),
   )
   private raycaster = new T.Raycaster()
+  private boxSelection = new BoxSelection()
   onView?: () => void
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new T.WebGLRenderer({
@@ -282,6 +284,9 @@ export class Studio {
     )
     return this.raycaster.ray
   }
+  visibleIn(box: ScreenBox) {
+    return this.boxSelection.pick(this.renderer, this.scene, this.camera, box)
+  }
   sync(bricks: Brick[], grid: Grid, skip?: Set<number>) {
     // Keep the old guide during a drag. The ghost can expand the guide
     // without pulling its opposite edge toward the cursor.
@@ -313,6 +318,7 @@ export class Studio {
         if (!groups.has(part)) groups.set(part, [])
         groups.get(part)!.push(b)
       }
+    this.boxSelection.clear()
     this.fillBatches(groups, this.batches, this.material)
     this.data.fill(0)
     const { width, height } = this.volume.image
@@ -357,6 +363,7 @@ export class Studio {
         this.scene.add(batch)
       }
       batch.visible = true
+      if (batches === this.batches) this.boxSelection.add(batch, list)
       batch.count = list.length
       list.forEach((b, i) => {
         batch.setMatrixAt(i, matrix(b, m))
@@ -425,6 +432,35 @@ export class Studio {
     this.invalidate()
     return this.renderer.domElement.toDataURL('image/png')
   }
+  // Size edits can produce many intermediate dimensions. Draw one box and
+  // instance a shared stud without adding temporary designs to the part cache.
+  customPreview(part: Part, paint: Paint, output: HTMLCanvasElement) {
+    const { w, d } = part,
+      h = part.h * PLATE
+    const preview = new T.Scene()
+    lights(preview)
+    const material = new T.MeshPhongMaterial({ color: colors[paint], specular: 0x323232, shininess: 45 })
+    const body = new T.Mesh(new T.BoxGeometry(w - 0.025, h - 0.018, d - 0.025), material)
+    preview.add(body)
+    const studs = new T.InstancedMesh(stud, material, part.studs ? w * d : 0)
+    if (part.studs) {
+      const m = new T.Matrix4()
+      for (let i = 0; i < w * d; i++)
+        studs.setMatrixAt(
+          i,
+          m.makeTranslation((i % w) + 0.5 - w / 2, h / 2 - 0.01, Math.floor(i / w) + 0.5 - d / 2),
+        )
+      preview.add(studs)
+    }
+    const half = Math.max((w * 0.85 + d * 0.53) / 2, (h + 0.2) * 0.88 + (w * 0.53 + d * 0.85) * 0.49) * 0.62
+    const cam = new T.OrthographicCamera(-2 * half, 2 * half, half, -half, 0.1, 240)
+    cam.position.setFromSphericalCoords(120, Math.PI / 2 - defaultTilt, defaultYaw)
+    cam.lookAt(0, 0, 0)
+    this.drawTiles(preview, cam, [output], 704, 352, 1)
+    studs.dispose()
+    body.geometry.dispose()
+    material.dispose()
+  }
   // A single render of all visible library thumbnails using the editor context.
   thumbnails(parts: Part[], paint: Paint, outputs: HTMLCanvasElement[]) {
     this.previews(
@@ -443,8 +479,7 @@ export class Studio {
       tileH = this.coarse ? 111 : 148,
       cols = Math.min(6, items.length),
       rows = Math.ceil(items.length / cols)
-    const scene = new T.Scene(),
-      render = this.renderer
+    const scene = new T.Scene()
     const mat = plastic()
     lights(scene)
     const cam = new T.OrthographicCamera(
@@ -500,6 +535,20 @@ export class Studio {
         meshes.push(mesh)
       }
     })
+    this.drawTiles(scene, cam, outputs, size, tileH, cols)
+    meshes.forEach((m) => m.dispose())
+    mat.dispose()
+  }
+  private drawTiles(
+    scene: T.Scene,
+    cam: T.OrthographicCamera,
+    outputs: HTMLCanvasElement[],
+    size: number,
+    tileH: number,
+    cols: number,
+  ) {
+    const render = this.renderer
+    const rows = Math.ceil(outputs.length / cols)
     const ratio = render.getPixelRatio()
     render.setPixelRatio(1)
     render.setSize(cols * size, rows * tileH, false)
@@ -519,8 +568,6 @@ export class Studio {
         tileH,
       )
     })
-    meshes.forEach((m) => m.dispose())
-    mat.dispose()
     render.setPixelRatio(ratio)
     render.setSize(this.width, this.height, false)
     this.invalidate()

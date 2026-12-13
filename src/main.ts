@@ -1,5 +1,6 @@
 import './style.css'
 import { palette } from './palette.ts'
+import { customSize } from './customSize.ts'
 import {
   createIcons,
   Archive,
@@ -18,6 +19,7 @@ import {
   Image,
   PanelLeftClose,
   Search,
+  Ruler,
   Pipette,
   PanelLeftOpen,
   SquareDashedMousePointer,
@@ -117,6 +119,17 @@ function start() {
   }
 }
 const studio = start()
+const openSize = customSize(
+  studio,
+  () => paint,
+  (part) => {
+    category = part.category
+    search.value = ''
+    choose(part.key)
+    showParts()
+  },
+)
+$('custom-size').onclick = () => openSize(category)
 studio.onView = () => {
   $('cube').style.transform = 'rotateX(' + -studio.tilt + 'rad) rotateY(' + -studio.yaw + 'rad)'
   $('percent').textContent = Math.round(studio.zoom * 100) + '%'
@@ -166,7 +179,7 @@ function refreshTool() {
       ? grouped
         ? selected.length + ' grouped'
         : selected.length + ' selected'
-      : 'Tap bricks to select'
+      : 'Tap bricks or drag a box'
   catalog
     .querySelectorAll('button')
     .forEach((b) => pressed(b, pending.length === 1 && b.dataset.key === pending[0].key))
@@ -184,6 +197,18 @@ function choose(key: string) {
 // revisiting a tab doesn't allocate another WebGL drawing buffer.
 const thumbs = new Map<string, HTMLCanvasElement>()
 let stale = false
+// Only show custom sizes in use in this build, including sections on its shelf.
+function usedSizes() {
+  const designs = new Set<Part>()
+  for (const assembly of [project, ...(project.shelf ?? [])]) {
+    for (const b of assembly.bricks) {
+      const part = partOf(b)
+      if (part.custom) designs.add(part)
+    }
+  }
+  return [...designs]
+}
+let customParts = usedSizes()
 function showParts(preserveScroll = false) {
   if (mobile.matches && !document.body.classList.contains('drawer')) {
     stale = true
@@ -197,10 +222,10 @@ function showParts(preserveScroll = false) {
     .replace(/[×*]/g, 'x')
     .replace(/\s+/g, '')
     .replace(/(brick|plate|tile)s/, '$1')
-  const shown = library.filter((p) => {
+  const shown = [...customParts, ...library].filter((p) => {
     if (!query) return p.category === category
     const family = p.category.toLowerCase().replace(/s$/, '')
-    const label = p.label.toLowerCase().replace(' × ', 'x').replace(/\s+/g, '')
+    const label = p.label.toLowerCase().replaceAll(' × ', 'x').replace(/\s+/g, '')
     return (
       (family === 'plate' && p.d >= 8 && ('baseplate' + label).includes(query)) ||
       [label, p.w + 'x' + p.d, p.d + 'x' + p.w, p.shape].some((term) => (family + term).includes(query))
@@ -214,6 +239,10 @@ function showParts(preserveScroll = false) {
     item.className = 'part'
     item.dataset.key = p.key
     item.title = p.category.replace(/s$/, '') + ' ' + p.label
+    if (p.custom) {
+      item.classList.add('custom-part')
+      item.append($('custom-size').querySelector('svg')!.cloneNode(true))
+    }
     pressed(item, pending.length === 1 && p.key === pending[0].key)
     const key = paint + '/' + p.key
     let thumb = thumbs.get(key)
@@ -276,6 +305,7 @@ createIcons({
     Image,
     PanelLeftClose,
     Search,
+    Ruler,
     Pipette,
     PanelLeftOpen,
     SquareDashedMousePointer,
@@ -325,6 +355,11 @@ function commit(after: Project, focus: Brick[] = [], record = true) {
   recalled = undefined
   nextId = project.bricks.reduce((n, b) => Math.max(n, b.id + 1), 1)
   renderModel(reuseGeometry)
+  const sizes = usedSizes()
+  if (sizes.length !== customParts.length || sizes.some((part, i) => part !== customParts[i])) {
+    customParts = sizes
+    showParts(true)
+  }
   refreshTool()
   save()
 }
@@ -459,7 +494,8 @@ type Gesture = {
   start: Point
   prev: Point
   id: number
-  mode: 'library' | 'place' | 'camera' | 'pan' | 'brick' | 'move' | 'action'
+  mode: 'library' | 'place' | 'camera' | 'pan' | 'brick' | 'move' | 'action' | 'box'
+  combine?: 'add' | 'remove'
   moved: boolean
   brick?: Brick
   key?: string
@@ -470,6 +506,33 @@ let moving: Brick[] = []
 let grab: Point | undefined
 const point = (e: PointerEvent) => ({ x: e.clientX, z: e.clientY })
 const hitAt = (p: Point) => pick(studio.ray(p.x, p.z), grid)
+const marquee = $('selection-box')
+function selectionBox(start: Point, end: Point) {
+  const rect = canvas.getBoundingClientRect()
+  const x = (p: Point) => Math.max(0, Math.min(rect.width, p.x - rect.left))
+  const y = (p: Point) => Math.max(0, Math.min(rect.height, p.z - rect.top))
+  return {
+    left: Math.min(x(start), x(end)),
+    top: Math.min(y(start), y(end)),
+    width: Math.abs(x(end) - x(start)),
+    height: Math.abs(y(end) - y(start)),
+  }
+}
+function finishBox(g: Gesture, end: Point) {
+  marquee.hidden = true
+  const hits = studio.visibleIn(selectionBox(g.start, end))
+  // As with a click, an existing group is one selectable object.
+  const groups = new Set<number>()
+  for (const b of hits) if (b.group !== undefined) groups.add(b.group)
+  const previous = new Set(selected)
+  selected = project.bricks.filter((b) => {
+    const hit = hits.has(b) || (b.group !== undefined && groups.has(b.group))
+    if (g.combine === 'add') return hit || previous.has(b)
+    if (g.combine === 'remove') return !hit && previous.has(b)
+    return hit
+  })
+  refreshTool()
+}
 function overWorkspace(p: Point) {
   return document.elementFromPoint(p.x, p.z) === canvas
 }
@@ -491,6 +554,7 @@ function preview(p: Point) {
   return { b, error }
 }
 function cancelGesture() {
+  marquee.hidden = true
   gesture = undefined
   lastPos = undefined
   grab = undefined
@@ -587,6 +651,15 @@ function pair() {
   return { distance: Math.hypot(a.x - b.x, a.z - b.z), center: { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 } }
 }
 canvas.oncontextmenu = (e) => e.preventDefault()
+// Keep a quick box drag from starting a native fling that consumes the
+// next tap on a selection action. Canvas input uses pointer events.
+canvas.addEventListener(
+  'touchstart',
+  (event) => {
+    if (tool === 'multi') event.preventDefault()
+  },
+  { passive: false },
+)
 canvas.onpointerdown = (e) => {
   if (document.body.classList.contains('drawer')) {
     document.body.classList.remove('drawer')
@@ -604,6 +677,13 @@ canvas.onpointerdown = (e) => {
     }
   }
   const brick = hitAt(start)?.brick
+  if (tool === 'multi' && e.button === 0 && !pending.length) {
+    const combine = e.ctrlKey || e.metaKey ? 'remove' : e.shiftKey ? 'add' : undefined
+    if (combine || !brick || !selected.includes(brick)) {
+      gesture = { id: e.pointerId, start, prev: start, mode: 'box', brick, moved: false, combine }
+      return
+    }
+  }
   const mode =
     (e.shiftKey && !pending.length) || e.button === 1 || tool === 'pan'
       ? 'pan'
@@ -637,8 +717,17 @@ window.addEventListener('pointermove', (e) => {
   }
   if (!gesture) {
     if (pending.length && e.pointerType !== 'touch') preview(p)
-    else if (e.target === canvas && (tool === 'select' || tool === 'multi'))
-      canvas.style.cursor = hitAt(p)?.brick ? 'grab' : 'default'
+    else if (e.target === canvas && (tool === 'select' || tool === 'multi')) {
+      const brick = hitAt(p)?.brick
+      canvas.style.cursor =
+        tool === 'multi'
+          ? brick && selected.includes(brick)
+            ? 'grab'
+            : 'crosshair'
+          : brick
+            ? 'grab'
+            : 'default'
+    }
     return
   }
   if (gesture.id !== e.pointerId) return
@@ -653,6 +742,18 @@ window.addEventListener('pointermove', (e) => {
   if (!g.moved && g.mode === 'place' && !g.brick) g.mode = 'camera'
   if (!g.moved && g.mode === 'camera' && pending.length) studio.mark()
   g.moved = true
+  if (g.mode === 'box') {
+    const { left, top, width, height } = selectionBox(g.start, p)
+    Object.assign(marquee.style, {
+      left: left + 'px',
+      top: top + 'px',
+      width: width + 'px',
+      height: height + 'px',
+    })
+    marquee.classList.toggle('remove', g.combine === 'remove')
+    marquee.hidden = false
+    return
+  }
   if (g.mode === 'brick' && g.brick) {
     g.mode = 'move'
     moving = selected.some((b) => b.id === g.brick!.id) ? selected : members(project.bricks, g.brick)
@@ -683,6 +784,10 @@ window.addEventListener('pointerup', (e) => {
   const g = gesture,
     p = point(e)
   gesture = undefined
+  if (g.mode === 'box' && g.moved) {
+    finishBox(g, p)
+    return
+  }
   if (g.mode === 'library' && !g.moved) {
     if (e.pointerType === 'touch') choose(g.key!)
     return
@@ -707,6 +812,7 @@ canvas.addEventListener(
   'wheel',
   (e) => {
     e.preventDefault()
+    if (gesture?.mode === 'box') return
     studio.magnify(Math.exp(-Math.max(-180, Math.min(180, e.deltaY)) * 0.0014), {
       x: e.clientX,
       z: e.clientY,
@@ -870,8 +976,12 @@ $('png').onclick = () => {
 }
 
 window.addEventListener('keydown', (e) => {
-  if (dialog.open) return
+  if (document.querySelector('dialog[open]')) return
   if (e.key === 'Escape') {
+    if (gesture?.mode === 'box') {
+      cancelGesture()
+      return
+    }
     closeMenus()
     document.body.classList.remove('drawer')
     search.blur()

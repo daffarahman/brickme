@@ -307,6 +307,205 @@ test('repeat, multi-select, recolor, rotate, move, duplicate and delete in a sin
   await page.locator('#undo').click()
   await expect(page.locator('#count')).toHaveText('4 bricks')
 })
+test('box selection uses visible geometry, handles modifiers and preserves the camera', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+  await fresh(page)
+  const rect = (await page.locator('#scene').boundingBox())!
+  const x = rect.x + rect.width / 2,
+    y = rect.y + rect.height / 2
+  const place = async (key: string, dx: number, dy: number) => {
+    await page.locator('[data-key=' + key + ']').click()
+    await page.mouse.click(x + dx, y + dy)
+  }
+  await place('B2x2', 0, 0)
+  await place('B4x4', 0, -26)
+  await place('B2x2', 141, 0)
+  await place('B2x2', -141, 0)
+  // Look vertically down. The base brick is completely behind the 4x4.
+  await page.mouse.move(x - 270, y - 100)
+  await page.mouse.down()
+  await page.mouse.move(x - 270, y + 110)
+  await page.mouse.up()
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('m')
+  const camera = await page.locator('#cube').getAttribute('style')
+  const box = async (x1: number, y1: number, x2: number, y2: number) => {
+    await page.mouse.move(x + x1, y + y1)
+    await page.mouse.down()
+    await page.mouse.move(x + x2, y + y2, { steps: 3 })
+    await expect(page.locator('#selection-box')).toBeVisible()
+    await page.mouse.up()
+    await expect(page.locator('#selection-box')).toBeHidden()
+  }
+  const info = page.locator('#selection-info')
+  await box(85, 88, -80, -80)
+  await expect(info).toHaveText('1 selected')
+  await page.keyboard.down('Shift')
+  await box(86, -85, 205, 85)
+  await page.keyboard.up('Shift')
+  await expect(info).toHaveText('2 selected')
+  await page.keyboard.down('Control')
+  await box(90, 90, 210, -90)
+  await page.keyboard.up('Control')
+  await expect(info).toHaveText('1 selected')
+  await page.mouse.move(x - 200, y - 110)
+  await page.mouse.down()
+  await page.mouse.move(x + 210, y + 110)
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect(page.locator('#selection-box')).toBeHidden()
+  await expect(info).toHaveText('1 selected')
+  await box(-220, -110, 220, 110)
+  await expect(info).toHaveText('3 selected')
+  expect(await page.locator('#cube').getAttribute('style')).toBe(camera)
+  await page.keyboard.press('Delete')
+  expect((await saved(page)).bricks.map((b) => [b.key, b.y])).toEqual([['B2x2', 0]])
+  expect(errors).toEqual([])
+})
+test('a small box sees through a frame and treats a group as one object', async ({ page }) => {
+  await fresh(page)
+  const rect = (await page.locator('#scene').boundingBox())!
+  const x = rect.x + rect.width / 2,
+    y = rect.y + rect.height / 2
+  await page.locator('[data-key=B4x4]').click()
+  await page.mouse.click(x, y)
+  await page.locator('.tabs button', { hasText: 'Modified' }).click()
+  await page.locator('[data-key=frame]').click()
+  await page.mouse.click(x, y - 26)
+  await page.mouse.move(x - 230, y - 110)
+  await page.mouse.down()
+  await page.mouse.move(x - 230, y + 110)
+  await page.mouse.up()
+  const throughOpening = async () => {
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('m')
+    await page.mouse.move(x - 8, y - 8)
+    await page.mouse.down()
+    await page.mouse.move(x + 8, y + 8)
+    await page.mouse.up()
+  }
+  await throughOpening()
+  await expect(page.locator('#selection-info')).toHaveText('1 selected')
+  await page.keyboard.press('Delete')
+  expect((await saved(page)).bricks.map((b) => b.key)).toEqual(['frame'])
+  await page.locator('#undo').click()
+  await page.keyboard.press('Control+a')
+  await page.locator('#group').click()
+  await throughOpening()
+  await expect(page.locator('#selection-info')).toHaveText('2 grouped')
+})
+test('custom sizes preview, rotate, stack, reject invalid input, and stay reusable on the shelf', async ({
+  page,
+}) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+  await fresh(page)
+  const rect = (await page.locator('#scene').boundingBox())!
+  const x = rect.x + rect.width / 2,
+    y = rect.y + rect.height / 2
+  const dialog = page.locator('#custom-dialog')
+  await page.locator('#custom-size').click()
+  await expect(page.locator('#part-height')).toHaveValue('3')
+  for (const bad of ['0', '-3', '1.5', '65', '']) {
+    await page.locator('#part-width').fill(bad)
+    await expect(page.locator('#use-custom')).toBeDisabled()
+  }
+  const use = async (w: number, d: number, h: number) => {
+    await page.locator('#part-width').fill(String(w))
+    await page.locator('#part-length').fill(String(d))
+    await page.locator('#part-height').fill(String(h))
+    await expect(page.locator('#use-custom')).toBeEnabled()
+    await page.locator('#use-custom').click()
+    await expect(dialog).toBeHidden()
+  }
+  await use(7, 3, 5)
+  await page.keyboard.press('r')
+  await page.mouse.click(x, y)
+  expect((await saved(page)).bricks[0]).toMatchObject({ key: 'B7x3x5', turn: 1 })
+  for (const [type, dy] of [
+    ['Plates', -44],
+    ['Tiles', -52],
+  ] as const) {
+    await page.locator('.tabs button', { hasText: type }).click()
+    await page.locator('#custom-size').click()
+    await expect(dialog.locator('[data-type=' + type + ']')).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.locator('#part-height')).toHaveValue('1')
+    await use(3, 7, type === 'Tiles' ? 2 : 1)
+    await page.mouse.click(x, y + dy)
+  }
+  const build = await saved(page)
+  expect(build.bricks.map((b) => [b.key, b.y])).toEqual([
+    ['B7x3x5', 0],
+    ['P3x7x1', 5],
+    ['T3x7x2', 6],
+  ])
+  await page.locator('#shelf').click()
+  await page.locator('#store-all').click()
+  await page.locator('#confirm').click()
+  await page.reload()
+  await expect(page.locator('.custom-part[data-key=B7x3x5]')).toBeVisible()
+  await page.locator('#shelf').click()
+  await page.locator('#shelf-list button').click()
+  await page.mouse.click(x, y)
+  await expect(page.locator('#selection-info')).toHaveText('3 grouped')
+  await page.reload()
+  expect((await saved(page)).bricks.map((b) => b.key)).toEqual(build.bricks.map((b) => b.key))
+  expect(errors).toEqual([])
+})
+test('touch box selects two pieces including a custom tile on a high-density screen', async ({
+  browser,
+  baseURL,
+}) => {
+  const page = await browser.newPage({
+    baseURL,
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 3,
+    viewport: { width: 390, height: 844 },
+  })
+  await fresh(page)
+  const rect = (await page.locator('#scene').boundingBox())!
+  const x = rect.x + rect.width / 2,
+    y = rect.y + rect.height / 2
+  await page.locator('#browse').tap()
+  await page.locator('#custom-size').tap()
+  await page.locator('#custom-types [data-type=Tiles]').tap()
+  await page.locator('#part-width').fill('5')
+  await page.locator('#use-custom').tap()
+  await page.touchscreen.tap(x - 58, y)
+  await page.locator('#browse').tap()
+  await page.locator('.tabs button', { hasText: 'Bricks' }).tap()
+  await page.locator('[data-key=B2x2]').tap()
+  await page.touchscreen.tap(x + 58, y)
+  await page.locator('#multi').tap()
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [{ x: x - 110, y: y - 60, id: 1 }],
+  })
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchMove',
+    touchPoints: [{ x: x + 110, y: y + 60, id: 1 }],
+  })
+  await expect(page.locator('#selection-box')).toBeVisible()
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  await expect(page.locator('#selection-info')).toHaveText('2 selected')
+  await page.locator('#group').tap()
+  await expect(page.locator('#selection-info')).toHaveText('2 grouped')
+  const build = await saved(page)
+  expect(build.bricks.map((b) => [b.key, b.group])).toEqual([
+    ['T5x2x1', 1],
+    ['B2x2', 1],
+  ])
+  await page.close()
+})
 test('phone builds repeatedly from shape groups outside the initial grid', async ({ browser, baseURL }) => {
   const page = await browser.newPage({
     baseURL,

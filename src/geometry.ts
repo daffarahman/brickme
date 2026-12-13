@@ -43,7 +43,7 @@ function studGeometry(detail: number) {
   geo.setIndex(indices)
   return geo
 }
-const stud = studGeometry(16)
+export const stud = studGeometry(16)
 // A solid brick can only disappear when every surface is behind another solid
 // cell. Curves, openings, and inset shapes must never count as opaque neighbors.
 export function enclosed(b: Brick, grid: Grid) {

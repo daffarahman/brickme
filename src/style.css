@@ -349,6 +349,17 @@ aside {
 .side-title h2 {
   margin-right: auto;
 }
+#custom-size {
+  color: #135abc;
+  width: auto;
+  padding: 0 9px;
+  gap: 6px;
+  font-size: 13px;
+  margin-right: 3px;
+}
+#custom-size svg {
+  width: 16px;
+}
 .search {
   gap: 9px;
   padding: 0 10px 0 12px;
@@ -460,6 +471,18 @@ kbd {
   border-color: var(--blue);
   background: #eef5ff;
 }
+.custom-part {
+  font-size: 12px;
+  line-height: 1.15;
+}
+.custom-part svg {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 14px;
+  height: 14px;
+  color: #50627b;
+}
 .empty {
   grid-column: 1/-1;
   color: var(--sub);
@@ -538,6 +561,17 @@ kbd {
   inset: 0;
   outline: none;
   touch-action: none;
+}
+#selection-box {
+  position: absolute;
+  pointer-events: none;
+  border: 1.5px solid var(--blue);
+  background: #1969ed21;
+  box-shadow: inset 0 0 0 1px #ffffff70;
+}
+#selection-box.remove {
+  border-color: #da3542;
+  background: #da35421a;
 }
 #start-hint {
   position: absolute;
@@ -836,6 +870,77 @@ dialog input {
   border: 1px solid #c7cfdb;
   border-radius: 7px;
   padding: 0 12px;
+}
+#custom-types,
+.dimensions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+#custom-types {
+  padding: 4px;
+  gap: 4px;
+  background: #f1f4f8;
+  border-radius: 12px;
+}
+#custom-types button {
+  height: 38px;
+  font-size: 13px;
+  color: #536073;
+}
+#custom-types button[aria-pressed='true'] {
+  color: #135abc;
+  background: white;
+  box-shadow: 0 1px 4px #22324d1c;
+}
+#custom-preview {
+  width: 100%;
+  height: auto;
+  background: #f5f7fa;
+  border-radius: 12px;
+}
+#custom-preview.invalid {
+  opacity: 0.36;
+}
+.dimensions label {
+  font-weight: 600;
+  font-size: 13px;
+}
+.dimensions span {
+  font-weight: 450;
+  font-size: 12px;
+  color: #5c697d;
+}
+.dimensions input {
+  font-size: 16px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.dimensions input[aria-invalid='true'] {
+  border-color: #cb3541;
+}
+#size-hint.error {
+  color: #b12435;
+}
+#use-custom {
+  height: 44px;
+}
+#use-custom:disabled {
+  background: #e7ebf1;
+  color: #68778a;
+  transform: none;
+}
+@media (max-width: 410px) {
+  #custom-dialog {
+    padding-inline: 18px;
+  }
+  .dimensions span {
+    display: block;
+    margin-top: 3px;
+  }
+  .dimensions input {
+    padding-inline: 8px;
+  }
 }
 dialog p,
 dd,
