@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en" data-type="software">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta
+      name="description"
+      content="Build your own 3D models in Brickme. Drag bricks, plates and tiles onto a studded baseplate and save your build on your device."
+    />
+    <meta name="page-type" content="software" />
+    <meta name="site-kind" content="software" />
+    <meta name="theme-color" content="#ffffff" />
+    <link rel="icon" href="/brick.svg" />
+    <title>Brickme · 3D brick builder</title>
+  </head>
+  <body>
+    <header>
+      <h1><img src="/brick.svg" width="37" height="37" alt="" /><span>Brickme</span></h1>
+      <span class="divider brand-rule"></span>
+      <div class="menu-wrap project">
+        <button id="project" aria-haspopup="true" aria-expanded="false" title="Project menu">
+          <span id="name">Sunny Cottage</span><i data-lucide="chevron-down"></i>
+        </button>
+        <div id="files" class="menu floating" hidden>
+          <button id="new"><i data-lucide="file-plus-2"></i>New build</button>
+          <button id="rename"><i data-lucide="pencil"></i>Rename build</button>
+          <button id="open"><i data-lucide="folder-open"></i>Open build</button>
+          <hr />
+          <button id="example"><i data-lucide="house"></i>Load Sunny Cottage</button>
+          <input type="file" id="file" accept=".json,application/json" hidden />
+        </div>
+      </div>
+      <span id="saved" title="Saved in this browser"
+        ><i data-lucide="cloud-check"></i><span>Saved</span></span
+      >
+      <div class="header-actions">
+        <button id="undo" title="Undo (Ctrl + Z)" aria-label="Undo" disabled>
+          <i data-lucide="undo-2"></i>
+        </button>
+        <button id="redo" title="Redo (Ctrl + Shift + Z)" aria-label="Redo" disabled>
+          <i data-lucide="redo-2"></i>
+        </button>
+        <span class="divider"></span>
+        <button id="help" title="Controls and shortcuts (?)" aria-label="Controls and shortcuts">
+          <i data-lucide="circle-help"></i>
+        </button>
+        <div class="menu-wrap">
+          <button class="primary" id="export" aria-label="Export" aria-haspopup="true" aria-expanded="false">
+            <i data-lucide="download"></i><span>Export</span>
+          </button>
+          <div id="downloads" class="menu floating" hidden>
+            <button id="json"><i data-lucide="file-box"></i>Build file (.json)</button>
+            <button id="png"><i data-lucide="image"></i>Image (.png)</button>
+          </div>
+        </div>
+      </div>
+    </header>
+    <main>
+      <aside aria-label="Part library">
+        <div class="library-head">
+          <div class="side-title">
+            <h2>Parts</h2>
+            <button id="collapse" title="Hide parts" aria-label="Hide parts">
+              <i data-lucide="panel-left-close"></i>
+            </button>
+          </div>
+          <label class="search"
+            ><i data-lucide="search"></i
+            ><input
+              type="search"
+              id="search"
+              placeholder="Search parts"
+              aria-label="Search parts"
+              autocomplete="off"
+            /><kbd>/</kbd></label
+          >
+          <div class="tabs" aria-label="Part categories"></div>
+        </div>
+        <div class="catalog"></div>
+        <div class="paint">
+          <div class="side-title">
+            <h2>Color</h2>
+            <span id="color-name">Red</span
+            ><button id="sample" title="Sample a color (I)" aria-label="Sample a color">
+              <i data-lucide="pipette"></i>
+            </button>
+          </div>
+          <div class="palette"></div>
+        </div>
+      </aside>
+      <section id="workspace" aria-label="Build area" data-enter>
+        <canvas
+          id="scene"
+          tabindex="0"
+          aria-label="3D baseplate. Drag a part here or choose a part and tap a stud. Press question mark for controls."
+        ></canvas>
+        <div id="unsupported" class="floating" hidden>
+          Brickme needs WebGL 2. Enable hardware acceleration or open this page in another browser.
+        </div>
+        <button id="expand" class="floating" title="Show parts" aria-label="Show parts">
+          <i data-lucide="panel-left-open"></i>
+        </button>
+        <div class="tools floating" role="toolbar" aria-label="Building tools">
+          <button id="select" data-tip="Select & move  V" aria-label="Select and move" aria-pressed="true">
+            <i data-lucide="mouse-pointer-2"></i>
+          </button>
+          <button id="pan" data-tip="Pan  H" aria-label="Pan" aria-pressed="false">
+            <i data-lucide="hand"></i>
+          </button>
+          <span class="divider"></span>
+          <button id="rotate" data-tip="Rotate  R" aria-label="Rotate brick">
+            <i data-lucide="rotate-cw"></i>
+          </button>
+          <button id="paint" data-tip="Paint  B" aria-label="Paint" aria-pressed="false">
+            <i data-lucide="paint-bucket"></i>
+          </button>
+          <button id="duplicate" data-tip="Duplicate  D" aria-label="Duplicate brick">
+            <i data-lucide="copy"></i>
+          </button>
+          <span class="divider"></span>
+          <button id="delete" data-tip="Remove  Del" aria-label="Remove brick">
+            <i data-lucide="trash-2"></i>
+          </button>
+        </div>
+        <div class="orientation" aria-label="Camera views">
+          <div id="cube">
+            <button data-yaw="0">Front</button>
+            <button data-yaw="90">Right</button>
+            <button data-yaw="180">Back</button>
+            <button data-yaw="270">Left</button>
+            <button data-yaw="top">Top</button>
+          </div>
+        </div>
+        <div class="stats">
+          <i data-lucide="box"></i><span id="count">0 bricks</span><span class="divider"></span
+          ><i data-lucide="grid-3x3"></i><span>24 × 24</span>
+        </div>
+        <div class="camera">
+          <div class="zoom floating">
+            <button id="out" title="Zoom out" aria-label="Zoom out"><i data-lucide="minus"></i></button>
+            <button id="percent" title="Reset zoom">100%</button>
+            <button id="in" title="Zoom in" aria-label="Zoom in"><i data-lucide="plus"></i></button>
+          </div>
+          <button id="reset" class="floating" title="Reset view (F)" aria-label="Reset view">
+            <i data-lucide="scan"></i>
+          </button>
+        </div>
+        <div id="notice" role="status"></div>
+        <button id="placing" hidden><span></span><i data-lucide="x"></i></button>
+      </section>
+      <div class="mobile-parts">
+        <button id="browse"><i data-lucide="blocks"></i>Parts</button
+        ><button id="mobile-color" aria-label="Choose color"><span></span>Color</button>
+      </div>
+    </main>
+    <dialog id="dialog">
+      <div class="side-title">
+        <h2 id="dialog-title"></h2>
+        <button id="close" aria-label="Close"><i data-lucide="x"></i></button>
+      </div>
+      <div id="guide">
+        <p>
+          Drag a part onto the baseplate or onto an exposed stud. You can also choose a part, then tap to
+          place it. Red means it won’t fit.
+        </p>
+        <dl>
+          <dt>Orbit</dt>
+          <dd>Drag empty space or right-drag</dd>
+          <dt>Pan</dt>
+          <dd>Shift-drag or use two fingers</dd>
+          <dt>Zoom</dt>
+          <dd>Scroll or pinch</dd>
+          <dt>Move</dt>
+          <dd>Drag a brick</dd>
+          <dt>Place copies</dt>
+          <dd>Hold Shift while placing</dd>
+          <dt>Rotate</dt>
+          <dd>R</dd>
+          <dt>Duplicate</dt>
+          <dd>D</dd>
+          <dt>Remove</dt>
+          <dd>Delete or Backspace</dd>
+          <dt>Paint / sample</dt>
+          <dd>B / I</dd>
+          <dt>Reset view</dt>
+          <dd>F</dd>
+          <dt>Cancel tool</dt>
+          <dd>Esc</dd>
+        </dl>
+        <p>
+          Open the build name to start fresh. Your current build saves in this browser. Export a build file to
+          keep a separate copy.
+        </p>
+      </div>
+      <form id="edit">
+        <label>Build name<input id="title-input" required maxlength="50" autocomplete="off" /></label>
+        <p id="replace-note">This replaces the current build. You can undo it.</p>
+        <button class="primary" id="confirm">Create build</button>
+      </form>
+    </dialog>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
